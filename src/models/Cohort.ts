@@ -16,7 +16,15 @@ const cohortSchema = new Schema(
         endsAt: Date,
       },
     ],
-    // One shareable code per cohort. Students use it on signup or to join another cohort.
+    // Student IDs look like EC5C-0001: a short prefix plus a running number per cohort.
+    idPrefix: { type: String, uppercase: true, trim: true },
+    studentSeq: { type: Number, default: 0 },
+    // Open cohorts show on the public /apply page. Admins accept or reject each application.
+    applications: {
+      open: { type: Boolean, default: false },
+      closesAt: Date,
+    },
+    // Optional direct invite: one shareable code that skips the application step.
     invite: {
       code: { type: String, uppercase: true, trim: true },
       enabled: { type: Boolean, default: true },

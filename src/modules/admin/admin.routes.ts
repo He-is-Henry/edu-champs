@@ -2,31 +2,36 @@ import bcrypt from "bcryptjs";
 import { Router } from "express";
 import { z } from "zod";
 import { authenticate, requireAdmin } from "../../middleware/auth";
+import { Application } from "../../models/Application";
 import { Attendance } from "../../models/Attendance";
 import { AuthSession } from "../../models/AuthSession";
 import { ClassSession } from "../../models/ClassSession";
 import { Cohort } from "../../models/Cohort";
-import { Enrollment } from "../../models/Enrollment";
+import { Enrollment, INACTIVE_ENROLLMENT } from "../../models/Enrollment";
 import { LoginEvent } from "../../models/LoginEvent";
 import { Team } from "../../models/Team";
 import { User } from "../../models/User";
 import { badRequest, conflict, notFound } from "../../utils/httpError";
 import { escapeRegex, oid, pageSchema, slugify } from "../../utils/misc";
+import { createEnrollment } from "../../utils/enroll";
 import { generateInviteCode, generateTempPassword } from "../../utils/tokens";
+import { adminApplicationsRouter } from "../applications/applications.admin.routes";
 import { logEvent, revokeAllSessions, revokeSession } from "../auth/auth.service";
 
 export const adminRouter = Router();
 adminRouter.use(authenticate, requireAdmin);
+adminRouter.use(adminApplicationsRouter);
 
 const optionalDate = z.coerce.date().optional();
 const url = z.url().optional().or(z.literal("").transform(() => undefined));
 
 // ------------------------------------------------------------------ stats
 adminRouter.get("/stats", async (_req, res) => {
-  const [users, students, cohorts, activeSessions, byCountry, recent] = await Promise.all([
+  const [users, students, cohorts, pendingApplications, activeSessions, byCountry, recent] = await Promise.all([
     User.countDocuments(),
     User.countDocuments({ role: "student" }),
     Cohort.countDocuments(),
+    Application.countDocuments({ status: "pending" }),
     AuthSession.countDocuments({ revokedAt: null, expiresAt: { $gt: new Date() } }),
     User.aggregate([
       { $match: { country: { $exists: true, $ne: null } } },
@@ -36,7 +41,7 @@ adminRouter.get("/stats", async (_req, res) => {
     ]),
     LoginEvent.find().sort({ createdAt: -1 }).limit(10).populate("user", "name email"),
   ]);
-  res.json({ users, students, cohorts, activeSessions, byCountry, recentEvents: recent });
+  res.json({ users, students, cohorts, pendingApplications, activeSessions, byCountry, recentEvents: recent });
 });
 
 // ---------------------------------------------------------------- cohorts
@@ -58,9 +63,23 @@ const cohortSchema = z.object({
 
 adminRouter.get("/cohorts", async (_req, res) => {
   const cohorts = await Cohort.find().sort({ createdAt: -1 });
-  const counts = await Enrollment.aggregate([{ $group: { _id: "$cohort", members: { $sum: 1 } } }]);
+  const counts = await Enrollment.aggregate([
+    { $match: { status: { $nin: INACTIVE_ENROLLMENT } } },
+    { $group: { _id: "$cohort", members: { $sum: 1 } } },
+  ]);
   const countBy = new Map(counts.map((c) => [String(c._id), c.members as number]));
-  res.json({ items: cohorts.map((c) => ({ ...c.toJSON(), members: countBy.get(c.id) ?? 0 })) });
+  const pending = await Application.aggregate([
+    { $match: { status: "pending" } },
+    { $group: { _id: "$cohort", count: { $sum: 1 } } },
+  ]);
+  const pendingBy = new Map(pending.map((p) => [String(p._id), p.count as number]));
+  res.json({
+    items: cohorts.map((c) => ({
+      ...c.toJSON(),
+      members: countBy.get(c.id) ?? 0,
+      pendingApplications: pendingBy.get(c.id) ?? 0,
+    })),
+  });
 });
 
 adminRouter.post("/cohorts", async (req, res) => {
@@ -71,7 +90,7 @@ adminRouter.post("/cohorts", async (req, res) => {
   const cohort = await Cohort.create({
     ...body,
     slug,
-    invite: { code: generateInviteCode(), enabled: true },
+    invite: { code: generateInviteCode(), enabled: false },
   });
   res.status(201).json(cohort);
 });
@@ -83,7 +102,7 @@ adminRouter.get("/cohorts/:id", async (req, res) => {
   const [teams, sessions, members] = await Promise.all([
     Team.find({ cohort: id }).sort({ name: 1 }),
     ClassSession.find({ cohort: id }).sort({ startsAt: 1 }),
-    Enrollment.countDocuments({ cohort: id }),
+    Enrollment.countDocuments({ cohort: id, status: { $nin: INACTIVE_ENROLLMENT } }),
   ]);
   res.json({ cohort, teams, sessions, members });
 });
@@ -91,7 +110,7 @@ adminRouter.get("/cohorts/:id", async (req, res) => {
 adminRouter.patch("/cohorts/:id", async (req, res) => {
   const id = oid(req.params.id, "Cohort");
   const { slug: _ignored, ...body } = cohortSchema.partial().parse(req.body);
-  const cohort = await Cohort.findByIdAndUpdate(id, body, { new: true });
+  const cohort = await Cohort.findByIdAndUpdate(id, body, { returnDocument: "after" });
   if (!cohort) throw notFound("Cohort not found");
   res.json(cohort);
 });
@@ -133,12 +152,42 @@ adminRouter.patch("/cohorts/:id/members/:userId", async (req, res) => {
       status: z.enum(["active", "completed", "withdrawn"]).optional(),
     })
     .parse(req.body);
+  const current = await Enrollment.findOne({ cohort: id, user: userId }).select("status");
+  if (current?.status === "removed") throw badRequest("Restore this member before changing them", "MEMBER_REMOVED");
   if (body.team) {
     const team = await Team.findOne({ _id: oid(body.team, "Team"), cohort: id });
     if (!team) throw badRequest("That team does not belong to this cohort");
   }
-  const enrollment = await Enrollment.findOneAndUpdate({ cohort: id, user: userId }, body, { new: true });
+  const enrollment = await Enrollment.findOneAndUpdate({ cohort: id, user: userId }, body, { returnDocument: "after" });
   if (!enrollment) throw notFound("Member not found in this cohort");
+  res.json(enrollment);
+});
+
+const reasonSchema = z.object({ reason: z.string().trim().min(3, "Please give a reason").max(500) });
+
+/** Take someone out of a cohort. Their account, other cohorts and history are untouched. */
+adminRouter.post("/cohorts/:id/members/:userId/remove", async (req, res) => {
+  const id = oid(req.params.id, "Cohort");
+  const userId = oid(req.params.userId, "Member");
+  const { reason } = reasonSchema.parse(req.body);
+  const enrollment = await Enrollment.findOneAndUpdate(
+    { cohort: id, user: userId },
+    { status: "removed", removedReason: reason, removedAt: new Date(), removedBy: req.auth!.userId, team: null },
+    { returnDocument: "after" },
+  );
+  if (!enrollment) throw notFound("Member not found in this cohort");
+  res.json(enrollment);
+});
+
+adminRouter.post("/cohorts/:id/members/:userId/restore", async (req, res) => {
+  const id = oid(req.params.id, "Cohort");
+  const userId = oid(req.params.userId, "Member");
+  const enrollment = await Enrollment.findOneAndUpdate(
+    { cohort: id, user: userId, status: "removed" },
+    { status: "active", $unset: { removedReason: 1, removedAt: 1, removedBy: 1 } },
+    { returnDocument: "after" },
+  );
+  if (!enrollment) throw notFound("This member is not removed");
   res.json(enrollment);
 });
 
@@ -216,7 +265,7 @@ adminRouter.get("/class-sessions/:sid/attendance", async (req, res) => {
   const session = await ClassSession.findById(id);
   if (!session) throw notFound("Session not found");
   const [members, marks] = await Promise.all([
-    Enrollment.find({ cohort: session.cohort, status: { $ne: "withdrawn" } }).populate(
+    Enrollment.find({ cohort: session.cohort, status: { $nin: INACTIVE_ENROLLMENT } }).populate(
       "user",
       "name email country",
     ),
@@ -325,7 +374,7 @@ adminRouter.post("/users", async (req, res) => {
     passwordHash: await bcrypt.hash(tempPassword, 10),
     mustChangePassword: true,
   });
-  if (body.cohortId) await Enrollment.create({ user: user._id, cohort: body.cohortId });
+  if (body.cohortId) await createEnrollment(user._id, body.cohortId);
   // Shown once so the admin can pass it on. It is not stored in plain text.
   res.status(201).json({ user, tempPassword });
 });
@@ -359,15 +408,27 @@ adminRouter.patch("/users/:id", async (req, res) => {
       country: z.string().trim().max(80).optional(),
       role: z.enum(["admin", "student"]).optional(),
       status: z.enum(["active", "suspended"]).optional(),
+      reason: z.string().trim().min(3, "Please give a reason").max(500).optional(),
+    })
+    .refine((b) => b.status !== "suspended" || !!b.reason, {
+      message: "A reason is required to suspend an account",
+      path: ["reason"],
     })
     .parse(req.body);
+  const { reason, ...fields } = body;
   if (id === req.auth!.userId && (body.role === "student" || body.status === "suspended")) {
     throw badRequest("You cannot demote or suspend your own account", "SELF_CHANGE");
   }
-  const user = await User.findByIdAndUpdate(id, body, { new: true });
+  const update: Record<string, unknown> = { ...fields };
+  if (body.status === "suspended") {
+    Object.assign(update, { suspendedReason: reason, suspendedAt: new Date(), suspendedBy: req.auth!.userId });
+  } else if (body.status === "active") {
+    update.$unset = { suspendedReason: 1, suspendedAt: 1, suspendedBy: 1 };
+  }
+  const user = await User.findByIdAndUpdate(id, update, { returnDocument: "after" });
   if (!user) throw notFound("User not found");
   if (body.status === "suspended") {
-    await logEvent(req, { type: "account_suspended", user: user._id, actor: req.auth!.userId });
+    await logEvent(req, { type: "account_suspended", user: user._id, actor: req.auth!.userId, reason });
     await revokeAllSessions(id, "account_suspended", req, { actorId: req.auth!.userId });
   }
   res.json(user);

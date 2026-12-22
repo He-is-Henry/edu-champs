@@ -23,7 +23,7 @@ describe("admin access control", () => {
 });
 
 describe("cohorts", () => {
-  it("creates a cohort with a ready-to-share invite code", async () => {
+  it("creates a cohort with an invite code that is switched off until an admin enables it", async () => {
     const admin = await adminLogin();
     const res = await request(app)
       .post("/api/admin/cohorts")
@@ -32,7 +32,8 @@ describe("cohorts", () => {
     expect(res.status).toBe(201);
     expect(res.body.slug).toBe("edu-champs-6-0");
     expect(res.body.invite.code).toMatch(/^[A-Z2-9]{10}$/);
-    expect(res.body.invite.enabled).toBe(true);
+    expect(res.body.invite.enabled).toBe(false);
+    expect(res.body.applications.open).toBe(false);
   });
 
   it("refuses a duplicate slug", async () => {
@@ -119,6 +120,97 @@ describe("teams and members", () => {
     await enroll(student._id, cohort._id, { team: team.body.id });
     await request(app).delete(`/api/admin/teams/${team.body.id}`).set(admin.auth);
     expect((await Enrollment.findOne({ user: student._id }))?.team).toBeNull();
+  });
+});
+
+describe("removing members from a cohort", () => {
+  const url = (c: { id: string }, u: { id: string }, action: string) =>
+    `/api/admin/cohorts/${c.id}/members/${u.id}/${action}`;
+
+  it("requires a reason", async () => {
+    const admin = await adminLogin();
+    const cohort = await makeCohort();
+    const student = await makeUser();
+    await enroll(student.id, cohort.id);
+    const res = await request(app).post(url(cohort, student, "remove")).set(admin.auth).send({});
+    expect(res.status).toBe(400);
+    expect((await Enrollment.findOne({ user: student.id }))?.status).toBe("active");
+  });
+
+  it("removes only from that cohort, keeps the account, and hides the cohort from them", async () => {
+    const admin = await adminLogin();
+    const a = await makeCohort("Cohort A");
+    const b = await makeCohort("Cohort B");
+    const student = await makeUser();
+    await enroll(student.id, a.id);
+    await enroll(student.id, b.id);
+    const s = await loginAs(student.email);
+
+    const res = await request(app).post(url(a, student, "remove")).set(admin.auth).send({ reason: "Inactive for 3 weeks" });
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe("removed");
+    expect(res.body.removedReason).toBe("Inactive for 3 weeks");
+
+    expect((await User.findById(student.id))?.status).toBe("active");
+    const mine = await request(app).get("/api/cohorts/mine").set(s.auth);
+    expect(mine.body.items.map((e: { cohort: { name: string } }) => e.cohort.name)).toEqual(["Cohort B"]);
+    expect((await request(app).get(`/api/cohorts/${a.id}`).set(s.auth)).status).toBe(403);
+  });
+
+  it("drops them from the members list and the team", async () => {
+    const admin = await adminLogin();
+    const cohort = await makeCohort();
+    const student = await makeUser();
+    const other = await makeUser();
+    await enroll(student.id, cohort.id);
+    await enroll(other.id, cohort.id);
+    await request(app).post(url(cohort, student, "remove")).set(admin.auth).send({ reason: "Left the programme" });
+    const o = await loginAs(other.email);
+    const members = await request(app).get(`/api/cohorts/${cohort.id}/members`).set(o.auth);
+    expect(members.body.items).toHaveLength(1);
+    expect((await request(app).get(`/api/profiles/${student.id}`).set(o.auth)).status).toBe(403);
+  });
+
+  it("blocks a removed student from rejoining with the invite code", async () => {
+    const admin = await adminLogin();
+    const cohort = await makeCohort();
+    const student = await makeUser();
+    await enroll(student.id, cohort.id);
+    await request(app).post(url(cohort, student, "remove")).set(admin.auth).send({ reason: "Breach of conduct" });
+    const s = await loginAs(student.email);
+    const res = await request(app).post("/api/auth/join").set(s.auth).send({ inviteCode: cohort.invite!.code });
+    expect(res.status).toBe(403);
+    expect(res.body.error.code).toBe("REMOVED_FROM_COHORT");
+  });
+
+  it("restores a removed member and refuses to restore someone who is not removed", async () => {
+    const admin = await adminLogin();
+    const cohort = await makeCohort();
+    const student = await makeUser();
+    await enroll(student.id, cohort.id);
+    const notRemoved = await request(app).post(url(cohort, student, "restore")).set(admin.auth);
+    expect(notRemoved.status).toBe(404);
+
+    await request(app).post(url(cohort, student, "remove")).set(admin.auth).send({ reason: "Added by mistake" });
+    const ok = await request(app).post(url(cohort, student, "restore")).set(admin.auth);
+    expect(ok.status).toBe(200);
+    expect(ok.body.status).toBe("active");
+    expect(ok.body.removedReason).toBeUndefined();
+    const s = await loginAs(student.email);
+    expect((await request(app).get(`/api/cohorts/${cohort.id}`).set(s.auth)).status).toBe(200);
+  });
+
+  it("does not let admins edit a removed member without restoring first", async () => {
+    const admin = await adminLogin();
+    const cohort = await makeCohort();
+    const student = await makeUser();
+    await enroll(student.id, cohort.id);
+    await request(app).post(url(cohort, student, "remove")).set(admin.auth).send({ reason: "Duplicate account" });
+    const res = await request(app)
+      .patch(`/api/admin/cohorts/${cohort.id}/members/${student.id}`)
+      .set(admin.auth)
+      .send({ status: "completed" });
+    expect(res.status).toBe(400);
   });
 });
 
@@ -248,18 +340,48 @@ describe("user management", () => {
     const student = await makeUser();
     const session = await loginAs(student.email);
 
-    const res = await request(app).patch(`/api/admin/users/${student.id}`).set(admin.auth).send({ status: "suspended" });
+    const res = await request(app).patch(`/api/admin/users/${student.id}`).set(admin.auth).send({ status: "suspended", reason: "Plagiarised a submission" });
     expect(res.status).toBe(200);
+    expect(res.body.suspendedReason).toBe("Plagiarised a submission");
     expect((await request(app).get("/api/auth/me").set(session.auth)).status).toBe(401);
-    expect((await loginAs(student.email)).res.status).toBe(403);
+    const blocked = await loginAs(student.email);
+    expect(blocked.res.status).toBe(403);
+    expect(blocked.res.body.error.message).toContain("Plagiarised a submission");
 
-    await request(app).patch(`/api/admin/users/${student.id}`).set(admin.auth).send({ status: "active" });
+    const back = await request(app).patch(`/api/admin/users/${student.id}`).set(admin.auth).send({ status: "active" });
+    expect(back.body.suspendedReason).toBeUndefined();
     expect((await loginAs(student.email)).res.status).toBe(200);
+  });
+
+  it("requires a reason to suspend", async () => {
+    const admin = await adminLogin();
+    const student = await makeUser();
+    const none = await request(app).patch(`/api/admin/users/${student.id}`).set(admin.auth).send({ status: "suspended" });
+    const short = await request(app)
+      .patch(`/api/admin/users/${student.id}`)
+      .set(admin.auth)
+      .send({ status: "suspended", reason: "no" });
+    expect(none.status).toBe(400);
+    expect(short.status).toBe(400);
+    expect((await User.findById(student.id))?.status).toBe("active");
+  });
+
+  it("records who suspended the account and why", async () => {
+    const admin = await adminLogin();
+    const student = await makeUser();
+    await request(app)
+      .patch(`/api/admin/users/${student.id}`)
+      .set(admin.auth)
+      .send({ status: "suspended", reason: "Abusive messages" });
+    const saved = await User.findById(student.id);
+    expect(saved?.suspendedReason).toBe("Abusive messages");
+    expect(String(saved?.suspendedBy)).toBe(admin.admin.id);
+    expect(saved?.suspendedAt).toBeInstanceOf(Date);
   });
 
   it("stops admins from suspending or demoting themselves", async () => {
     const admin = await adminLogin();
-    const a = await request(app).patch(`/api/admin/users/${admin.admin.id}`).set(admin.auth).send({ status: "suspended" });
+    const a = await request(app).patch(`/api/admin/users/${admin.admin.id}`).set(admin.auth).send({ status: "suspended", reason: "Testing self suspend" });
     const b = await request(app).patch(`/api/admin/users/${admin.admin.id}`).set(admin.auth).send({ role: "student" });
     expect(a.status).toBe(400);
     expect(b.status).toBe(400);

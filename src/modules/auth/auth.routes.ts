@@ -4,16 +4,18 @@ import { rateLimit } from "express-rate-limit";
 import { env } from "../../config/env";
 import { authenticate } from "../../middleware/auth";
 import { AuthSession } from "../../models/AuthSession";
-import { Enrollment } from "../../models/Enrollment";
+import { Enrollment, INACTIVE_ENROLLMENT } from "../../models/Enrollment";
 import { LoginEvent } from "../../models/LoginEvent";
 import { User } from "../../models/User";
-import { badRequest, notFound, unauthorized } from "../../utils/httpError";
+import { badRequest, forbidden, notFound, unauthorized } from "../../utils/httpError";
 import { oid } from "../../utils/misc";
+import { createEnrollment } from "../../utils/enroll";
 import { hashToken } from "../../utils/tokens";
 import {
   changePasswordSchema,
   joinSchema,
   loginSchema,
+  profileSchema,
   signupSchema,
 } from "./auth.schemas";
 import {
@@ -82,11 +84,18 @@ authRouter.use(authenticate);
 authRouter.get("/me", async (req, res) => {
   const user = await User.findById(req.auth!.userId);
   if (!user) throw unauthorized();
-  const enrollments = await Enrollment.find({ user: user._id })
+  const enrollments = await Enrollment.find({ user: user._id, status: { $nin: INACTIVE_ENROLLMENT } })
     .sort({ createdAt: -1 })
     .populate("cohort", "name slug status startDate endDate")
     .populate("team", "name project");
   res.json({ user, enrollments });
+});
+
+authRouter.patch("/me", async (req, res) => {
+  const body = profileSchema.parse(req.body);
+  const user = await User.findByIdAndUpdate(req.auth!.userId, body, { returnDocument: "after" });
+  if (!user) throw unauthorized();
+  res.json({ user });
 });
 
 authRouter.post("/change-password", async (req, res) => {
@@ -109,9 +118,12 @@ authRouter.post("/change-password", async (req, res) => {
 authRouter.post("/join", async (req, res) => {
   const { inviteCode } = joinSchema.parse(req.body);
   const cohort = await findJoinableCohort(inviteCode);
-  const existing = await Enrollment.exists({ user: req.auth!.userId, cohort: cohort._id });
+  const existing = await Enrollment.findOne({ user: req.auth!.userId, cohort: cohort._id }).select("status");
+  if (existing?.status === "removed") {
+    throw forbidden("You can't rejoin this cohort. Please contact an Edu-Champs admin.", "REMOVED_FROM_COHORT");
+  }
   if (existing) throw badRequest("You are already in this cohort", "ALREADY_ENROLLED");
-  const enrollment = await Enrollment.create({ user: req.auth!.userId, cohort: cohort._id });
+  const enrollment = await createEnrollment(req.auth!.userId, cohort._id);
   res.status(201).json({ enrollment, cohort: { id: cohort.id, name: cohort.name, slug: cohort.slug } });
 });
 

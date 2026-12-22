@@ -4,21 +4,12 @@ import type { Types } from "mongoose";
 import { env } from "../../config/env";
 import { AuthSession } from "../../models/AuthSession";
 import { Cohort } from "../../models/Cohort";
-import { Enrollment } from "../../models/Enrollment";
 import { LOGIN_EVENT_TYPES, LoginEvent } from "../../models/LoginEvent";
 import { User } from "../../models/User";
 import { getClientInfo } from "../../utils/clientInfo";
-import {
-  badRequest,
-  conflict,
-  forbidden,
-  unauthorized,
-} from "../../utils/httpError";
-import {
-  generateRefreshToken,
-  hashToken,
-  signAccessToken,
-} from "../../utils/tokens";
+import { badRequest, conflict, forbidden, unauthorized } from "../../utils/httpError";
+import { createEnrollment } from "../../utils/enroll";
+import { generateRefreshToken, hashToken, signAccessToken } from "../../utils/tokens";
 
 export const REFRESH_COOKIE = "ec_refresh";
 const REFRESH_GRACE_MS = 30_000;
@@ -28,6 +19,7 @@ type EventType = (typeof LOGIN_EVENT_TYPES)[number];
 type UserDoc = InstanceType<typeof User>;
 type Id = string | Types.ObjectId;
 
+// Compared against when the email is unknown, so timing doesn't reveal which emails exist
 const DUMMY_HASH = bcrypt.hashSync("not-a-real-password", 10);
 
 const cookieOptions = {
@@ -38,13 +30,9 @@ const cookieOptions = {
 } as const;
 
 export const setRefreshCookie = (res: Response, token: string) =>
-  res.cookie(REFRESH_COOKIE, token, {
-    ...cookieOptions,
-    maxAge: env.REFRESH_TOKEN_DAYS * DAY_MS,
-  });
+  res.cookie(REFRESH_COOKIE, token, { ...cookieOptions, maxAge: env.REFRESH_TOKEN_DAYS * DAY_MS });
 
-export const clearRefreshCookie = (res: Response) =>
-  res.clearCookie(REFRESH_COOKIE, cookieOptions);
+export const clearRefreshCookie = (res: Response) => res.clearCookie(REFRESH_COOKIE, cookieOptions);
 
 export async function logEvent(
   req: Request,
@@ -84,11 +72,7 @@ async function openSession(user: UserDoc, req: Request) {
 }
 
 const accessTokenFor = (user: UserDoc, sessionId: string) =>
-  signAccessToken({
-    sub: user.id,
-    role: user.role as "admin" | "student",
-    sid: sessionId,
-  });
+  signAccessToken({ sub: user.id, role: user.role as "admin" | "student", sid: sessionId });
 
 const authResult = (user: UserDoc, sessionId: string) => ({
   user,
@@ -102,65 +86,41 @@ export async function findJoinableCohort(code: string) {
     "invite.code": code.trim().toUpperCase(),
     "invite.enabled": true,
   });
-  const expired =
-    cohort?.invite?.expiresAt && cohort.invite.expiresAt < new Date();
+  const expired = cohort?.invite?.expiresAt && cohort.invite.expiresAt < new Date();
   if (!cohort || expired || cohort.status === "completed") {
-    throw badRequest(
-      "This invite code is invalid or has expired",
-      "INVALID_INVITE",
-    );
+    throw badRequest("This invite code is invalid or has expired", "INVALID_INVITE");
   }
   return cohort;
 }
 
 export async function signup(
-  input: {
-    inviteCode: string;
-    name: string;
-    email: string;
-    password: string;
-    country: string;
-  },
+  input: { inviteCode?: string; name: string; email: string; password: string; country: string; timezone?: string },
   req: Request,
 ) {
-  const cohort = await findJoinableCohort(input.inviteCode);
+  // A code that is typed in but wrong is an error, not silently ignored. No code means no cohort yet.
+  const cohortId = input.inviteCode ? (await findJoinableCohort(input.inviteCode))._id : null;
 
   if (await User.exists({ email: input.email })) {
-    throw conflict(
-      "An account with this email already exists. Log in, then join the cohort with the invite code.",
-      "EMAIL_TAKEN",
-    );
+    throw conflict("An account with this email already exists. Please log in.", "EMAIL_TAKEN");
   }
 
   const user = await User.create({
     name: input.name,
     email: input.email,
     country: input.country,
+    timezone: input.timezone,
     passwordHash: await bcrypt.hash(input.password, 10),
   });
-  await Enrollment.create({ user: user._id, cohort: cohort._id });
+  if (cohortId) await createEnrollment(user._id, cohortId);
 
   const { session, refreshToken } = await openSession(user, req);
-  await logEvent(req, {
-    type: "signup",
-    user: user._id,
-    email: user.email,
-    session: session._id,
-  });
+  await logEvent(req, { type: "signup", user: user._id, email: user.email, session: session._id });
   return { ...authResult(user, session.id), refreshToken };
 }
 
-export async function login(
-  input: { email: string; password: string },
-  req: Request,
-) {
-  const user = await User.findOne({ email: input.email }).select(
-    "+passwordHash",
-  );
-  const ok = await bcrypt.compare(
-    input.password,
-    user?.passwordHash ?? DUMMY_HASH,
-  );
+export async function login(input: { email: string; password: string }, req: Request) {
+  const user = await User.findOne({ email: input.email }).select("+passwordHash");
+  const ok = await bcrypt.compare(input.password, user?.passwordHash ?? DUMMY_HASH);
 
   if (!user || !ok) {
     await logEvent(req, {
@@ -178,21 +138,14 @@ export async function login(
       email: user.email,
       reason: "account_suspended",
     });
-    throw forbidden(
-      "This account has been suspended. Contact an Edu-Champs admin.",
-      "ACCOUNT_SUSPENDED",
-    );
+    const why = user.suspendedReason ? ` Reason: ${user.suspendedReason}` : "";
+    throw forbidden(`This account has been suspended.${why} Contact an Edu-Champs admin.`, "ACCOUNT_SUSPENDED");
   }
 
   const { session, refreshToken } = await openSession(user, req);
   user.lastLoginAt = new Date();
   await user.save();
-  await logEvent(req, {
-    type: "login",
-    user: user._id,
-    email: user.email,
-    session: session._id,
-  });
+  await logEvent(req, { type: "login", user: user._id, email: user.email, session: session._id });
   return { ...authResult(user, session.id), refreshToken };
 }
 
@@ -223,7 +176,7 @@ export async function refresh(rawToken: string | undefined, req: Request) {
         location: info.location,
       },
     },
-    { new: true },
+    { returnDocument: "after" },
   );
   let rotated = !!session;
 
@@ -235,25 +188,15 @@ export async function refresh(rawToken: string | undefined, req: Request) {
     });
     rotated = false;
   }
-  if (!session)
-    throw unauthorized(
-      "Session expired. Please log in again.",
-      "SESSION_REVOKED",
-    );
+  if (!session) throw unauthorized("Session expired. Please log in again.", "SESSION_REVOKED");
 
   const user = await User.findById(session.user);
   if (!user || user.status !== "active") {
-    await AuthSession.updateOne(
-      { _id: session._id },
-      { revokedAt: now, revokedReason: "account_inactive" },
-    );
+    await AuthSession.updateOne({ _id: session._id }, { revokedAt: now, revokedReason: "account_inactive" });
     throw unauthorized("Account is not active", "SESSION_REVOKED");
   }
 
-  return {
-    ...authResult(user, session.id),
-    refreshToken: rotated ? next.token : null,
-  };
+  return { ...authResult(user, session.id), refreshToken: rotated ? next.token : null };
 }
 
 export async function revokeSession(

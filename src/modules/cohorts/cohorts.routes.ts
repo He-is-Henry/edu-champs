@@ -3,7 +3,7 @@ import { authenticate } from "../../middleware/auth";
 import { Attendance } from "../../models/Attendance";
 import { ClassSession } from "../../models/ClassSession";
 import { Cohort } from "../../models/Cohort";
-import { Enrollment } from "../../models/Enrollment";
+import { Enrollment, INACTIVE_ENROLLMENT } from "../../models/Enrollment";
 import { Team } from "../../models/Team";
 import { forbidden, notFound } from "../../utils/httpError";
 import { oid } from "../../utils/misc";
@@ -17,7 +17,7 @@ const viewingAs = (req: Request) =>
 
 /** Cohorts I belong to, newest first. Powers the dashboard and the profile history. */
 cohortsRouter.get("/mine", async (req, res) => {
-  const enrollments = await Enrollment.find({ user: req.auth!.userId })
+  const enrollments = await Enrollment.find({ user: req.auth!.userId, status: { $nin: INACTIVE_ENROLLMENT } })
     .sort({ createdAt: -1 })
     .populate("cohort", "name slug description status startDate endDate sprints")
     .populate("team", "name project");
@@ -28,7 +28,11 @@ cohortsRouter.get("/:id", async (req, res) => {
   const id = oid(req.params.id, "Cohort");
   const isAdmin = req.auth!.role === "admin";
 
-  const enrollment = await Enrollment.findOne({ user: req.auth!.userId, cohort: id }).populate(
+  const enrollment = await Enrollment.findOne({
+    user: req.auth!.userId,
+    cohort: id,
+    status: { $nin: INACTIVE_ENROLLMENT },
+  }).populate(
     "team",
     "name project",
   );
@@ -76,12 +80,12 @@ cohortsRouter.get("/:id/members", async (req, res) => {
   const isAdmin = req.auth!.role === "admin";
 
   if (!isAdmin) {
-    const mine = await Enrollment.exists({ user: req.auth!.userId, cohort: id, status: { $ne: "withdrawn" } });
+    const mine = await Enrollment.exists({ user: req.auth!.userId, cohort: id, status: { $nin: INACTIVE_ENROLLMENT } });
     if (!mine) throw forbidden("You are not enrolled in this cohort");
   }
   if (!(await Cohort.exists({ _id: id }))) throw notFound("Cohort not found");
 
-  const members = await Enrollment.find({ cohort: id, status: { $ne: "withdrawn" } })
+  const members = await Enrollment.find({ cohort: id, status: { $nin: INACTIVE_ENROLLMENT } })
     .populate({ path: "user", select: "name country status" })
     .populate("team", "name");
 

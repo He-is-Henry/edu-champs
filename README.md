@@ -11,7 +11,7 @@ npm run seed                # admin user + the Edu-Champs 5.0 cohort, teams and 
 npm run dev                 # http://localhost:3500
 ```
 
-`npm run seed` prints the cohort's **invite code**. It is safe to re-run; it won't duplicate anything. The admin login comes from `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` in `.env`. Change that password after first login.
+`npm run seed` prints the cohort's direct-invite code (switched off by default; the seeded cohort is open for applications). It is safe to re-run; it won't duplicate anything. The admin login comes from `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` in `.env`. Change that password after first login.
 
 ## Scripts
 
@@ -77,6 +77,6 @@ docs/API.md                endpoint reference
 
 ## Known limits
 
-- No email yet. Admins create users or share the invite code, and password resets return a one-time temporary password to the admin.
+- No email yet. Anyone can sign up (code optional) and apply to open cohorts. Admins can also create users or share a direct invite code, and password resets return a one-time temporary password to the admin.
 - Login rate limiting is per IP (30 attempts per 15 minutes on login and signup). There is no per-account lockout.
 - Access tokens carry the role, but the server re-reads role and status from the database on every request, so role changes apply immediately.

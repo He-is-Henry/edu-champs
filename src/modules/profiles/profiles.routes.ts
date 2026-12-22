@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { authenticate } from "../../middleware/auth";
-import { Enrollment } from "../../models/Enrollment";
+import { Enrollment, INACTIVE_ENROLLMENT } from "../../models/Enrollment";
 import { User } from "../../models/User";
 import { forbidden, notFound } from "../../utils/httpError";
 import { oid } from "../../utils/misc";
@@ -18,15 +18,15 @@ profilesRouter.get("/:userId", async (req, res) => {
   const viewerId = req.auth!.userId;
 
   if (targetId !== viewerId && req.auth!.role !== "admin") {
-    const mine = await Enrollment.distinct("cohort", { user: viewerId, status: { $ne: "withdrawn" } });
-    const shared = await Enrollment.exists({ user: targetId, cohort: { $in: mine }, status: { $ne: "withdrawn" } });
+    const mine = await Enrollment.distinct("cohort", { user: viewerId, status: { $nin: INACTIVE_ENROLLMENT } });
+    const shared = await Enrollment.exists({ user: targetId, cohort: { $in: mine }, status: { $nin: INACTIVE_ENROLLMENT } });
     if (!shared) throw forbidden("You can only view people in your cohorts");
   }
 
   const user = await User.findById(targetId).select("name country createdAt status");
   if (!user || user.status !== "active") throw notFound("Profile not found");
 
-  const enrollments = await Enrollment.find({ user: targetId, status: { $ne: "withdrawn" } })
+  const enrollments = await Enrollment.find({ user: targetId, status: { $nin: INACTIVE_ENROLLMENT } })
     .sort({ createdAt: -1 })
     .populate("cohort", "name slug status")
     .populate("team", "name project");

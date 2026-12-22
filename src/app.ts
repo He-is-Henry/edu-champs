@@ -5,6 +5,7 @@ import helmet from "helmet";
 import { env } from "./config/env";
 import { errorHandler, notFoundHandler } from "./middleware/errors";
 import { adminRouter } from "./modules/admin/admin.routes";
+import { publicRouter } from "./modules/applications/applications.public.routes";
 import { authRouter } from "./modules/auth/auth.routes";
 import { cohortsRouter } from "./modules/cohorts/cohorts.routes";
 import { profilesRouter } from "./modules/profiles/profiles.routes";
@@ -24,6 +25,7 @@ export function createApp() {
   app.use("/api/auth", authRouter);
   app.use("/api/cohorts", cohortsRouter);
   app.use("/api/profiles", profilesRouter);
+  app.use("/api/public", publicRouter);
   app.use("/api/admin", adminRouter);
 
   app.use(notFoundHandler);

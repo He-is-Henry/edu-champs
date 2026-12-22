@@ -8,7 +8,12 @@ const userSchema = new Schema(
     passwordHash: { type: String, required: true, select: false },
     role: { type: String, enum: ["admin", "student"], default: "student" },
     country: { type: String, trim: true },
+    // IANA zone such as "Africa/Lagos". Detected by the browser, and the user can change it.
+    timezone: { type: String, trim: true },
     status: { type: String, enum: ["active", "suspended"], default: "active" },
+    suspendedReason: String,
+    suspendedAt: Date,
+    suspendedBy: { type: Schema.Types.ObjectId, ref: "User" },
     mustChangePassword: { type: Boolean, default: false },
     lastLoginAt: Date,
   },
