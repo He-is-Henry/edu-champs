@@ -1,0 +1,32 @@
+import cookieParser from "cookie-parser";
+import cors from "cors";
+import express from "express";
+import helmet from "helmet";
+import { env } from "./config/env";
+import { errorHandler, notFoundHandler } from "./middleware/errors";
+import { adminRouter } from "./modules/admin/admin.routes";
+import { authRouter } from "./modules/auth/auth.routes";
+import { cohortsRouter } from "./modules/cohorts/cohorts.routes";
+import { profilesRouter } from "./modules/profiles/profiles.routes";
+
+export function createApp() {
+  const app = express();
+
+  // Needed so req.ip is the real client IP when behind a proxy (login tracking relies on this)
+  app.set("trust proxy", env.TRUST_PROXY);
+
+  app.use(helmet());
+  app.use(cors({ origin: env.CLIENT_ORIGIN, credentials: true }));
+  app.use(express.json({ limit: "100kb" }));
+  app.use(cookieParser());
+
+  app.get("/api/health", (_req, res) => res.json({ ok: true }));
+  app.use("/api/auth", authRouter);
+  app.use("/api/cohorts", cohortsRouter);
+  app.use("/api/profiles", profilesRouter);
+  app.use("/api/admin", adminRouter);
+
+  app.use(notFoundHandler);
+  app.use(errorHandler);
+  return app;
+}

@@ -1,0 +1,105 @@
+import { Router, type Request } from "express";
+import { authenticate } from "../../middleware/auth";
+import { Attendance } from "../../models/Attendance";
+import { ClassSession } from "../../models/ClassSession";
+import { Cohort } from "../../models/Cohort";
+import { Enrollment } from "../../models/Enrollment";
+import { Team } from "../../models/Team";
+import { forbidden, notFound } from "../../utils/httpError";
+import { oid } from "../../utils/misc";
+
+export const cohortsRouter = Router();
+cohortsRouter.use(authenticate);
+
+/** Present only when an admin is previewing the student pages as someone else. */
+const viewingAs = (req: Request) =>
+  req.auth!.viewAs ? { id: req.auth!.userId, name: req.auth!.viewAs.name } : null;
+
+/** Cohorts I belong to, newest first. Powers the dashboard and the profile history. */
+cohortsRouter.get("/mine", async (req, res) => {
+  const enrollments = await Enrollment.find({ user: req.auth!.userId })
+    .sort({ createdAt: -1 })
+    .populate("cohort", "name slug description status startDate endDate sprints")
+    .populate("team", "name project");
+  res.json({ items: enrollments, viewingAs: viewingAs(req) });
+});
+
+cohortsRouter.get("/:id", async (req, res) => {
+  const id = oid(req.params.id, "Cohort");
+  const isAdmin = req.auth!.role === "admin";
+
+  const enrollment = await Enrollment.findOne({ user: req.auth!.userId, cohort: id }).populate(
+    "team",
+    "name project",
+  );
+  if (!enrollment && !isAdmin) throw forbidden("You are not enrolled in this cohort");
+
+  const cohort = await Cohort.findById(id).select("-invite");
+  if (!cohort) throw notFound("Cohort not found");
+
+  const sessions = await ClassSession.find({ cohort: id }).sort({ startsAt: 1 });
+  const marks = await Attendance.find({
+    user: req.auth!.userId,
+    session: { $in: sessions.map((s) => s._id) },
+  });
+  const markBySession = new Map(marks.map((m) => [String(m.session), m.status]));
+
+  let teammates: unknown[] = [];
+  const teamId = enrollment?.team && "_id" in enrollment.team ? enrollment.team._id : null;
+  if (teamId) {
+    const mates = await Enrollment.find({ cohort: id, team: teamId }).populate("user", "name country");
+    teammates = mates.map((m) => m.user);
+  }
+
+  const items = sessions.map((s) => ({
+    ...s.toJSON(),
+    myAttendance: markBySession.get(String(s._id)) ?? null,
+  }));
+  const pastSessions = sessions.filter((s) => s.endsAt < new Date()).length;
+  const attended = marks.filter((m) => m.status === "present" || m.status === "late").length;
+
+  res.json({
+    cohort,
+    enrollment,
+    team: enrollment?.team ?? null,
+    teammates,
+    sessions: items,
+    attendance: { attended, heldSoFar: pastSessions, total: sessions.length },
+    teams: isAdmin ? await Team.find({ cohort: id }) : undefined,
+    viewingAs: viewingAs(req),
+  });
+});
+
+/** Everyone in a cohort, for the "people" list. Names, countries and teams only; no emails. */
+cohortsRouter.get("/:id/members", async (req, res) => {
+  const id = oid(req.params.id, "Cohort");
+  const isAdmin = req.auth!.role === "admin";
+
+  if (!isAdmin) {
+    const mine = await Enrollment.exists({ user: req.auth!.userId, cohort: id, status: { $ne: "withdrawn" } });
+    if (!mine) throw forbidden("You are not enrolled in this cohort");
+  }
+  if (!(await Cohort.exists({ _id: id }))) throw notFound("Cohort not found");
+
+  const members = await Enrollment.find({ cohort: id, status: { $ne: "withdrawn" } })
+    .populate({ path: "user", select: "name country status" })
+    .populate("team", "name");
+
+  const items = members
+    .filter((m) => m.user && (m.user as unknown as { status: string }).status === "active")
+    .map((m) => {
+      const u = m.user as unknown as { id: string; name: string; country?: string };
+      return {
+        id: u.id,
+        name: u.name,
+        country: u.country ?? null,
+        team: m.team ? { id: (m.team as unknown as { id: string }).id, name: (m.team as unknown as { name: string }).name } : null,
+        status: m.status,
+        joinedAt: m.createdAt,
+        isMe: u.id === req.auth!.userId,
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  res.json({ items });
+});
