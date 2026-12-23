@@ -22,6 +22,7 @@ Authenticated routes need `Authorization: Bearer <accessToken>`. Browsers must s
 | GET | `/me` | yes | `{ user, enrollments[] }` (each with `cohort` and `team`) |
 | POST | `/join` | yes | `{ inviteCode }`: join another cohort. `403 REMOVED_FROM_COHORT` if an admin removed you from it |
 | PATCH | `/me` | yes | `{ timezone? (IANA, validated), country? }` → `{ user }` |
+| POST | `/change-email` | yes | `{ currentPassword, newEmail }`. Needs the current password (`400 INVALID_CREDENTIALS`), `400 SAME_EMAIL`, `409 EMAIL_TAKEN`. Signs out all *other* devices, keeps the old address in `previousEmail`, logs `email_changed` → `{ user, otherSessionsRevoked }` |
 | POST | `/change-password` | yes | `{ currentPassword, newPassword }`. Signs out all *other* devices |
 | GET | `/sessions` | yes | My active devices. Each has `ip`, `device`, `location`, `lastUsedAt`, `current` |
 | DELETE | `/sessions/:id` | yes | Sign out one of my devices |
@@ -44,6 +45,33 @@ Authenticated routes need `Authorization: Bearer <accessToken>`. Browsers must s
 | GET | `/mine` | My enrollments with cohort and team, newest first |
 | GET | `/:id/members` | Members and admins only. Everyone in the cohort: `{ id, name, country, team, status, joinedAt, isMe }`. No emails. Withdrawn and suspended people are left out |
 | GET | `/:id` | Members and admins only. Returns `{ cohort, enrollment, team, teammates, sessions[], attendance }`. Each session has `myAttendance`. The invite code is never included |
+| POST | `/:id/sessions/:sid/join` | Active members: opens the meeting link only from 10 min before the start to 20 min after (`403 JOIN_CLOSED` otherwise, `404 NO_MEET_LINK`). Marks attendance `present` with `source: auto` and `joinedAt` (never overwrites an existing mark) → `{ url }`. Admins get the link any time with no mark. Students never receive `meetUrl` in the cohort payload; sessions carry `hasMeetLink`, `joinOpensAt`, `joinClosesAt`, `joinOpen` |
+
+## Quizzes: `/api/quizzes` (students)
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/?cohort=ID` | Published quizzes in my cohort with my progress (`availability`, `attemptsUsed`, `best`, `inProgress`) |
+| POST | `/:qid/start` | Starts or resumes an attempt → questions **without answers**, `deadline`, saved `answers`. `403 QUIZ_NOT_OPEN`, `QUIZ_CLOSED`, `NO_ATTEMPTS_LEFT` |
+| PUT | `/attempts/:aid/answers` | Autosave `{ answers: { questionId: optionIndex } }` |
+| POST | `/attempts/:aid/submit` | Graded on the server; idempotent. Flags `timedOut` after limit + 60 s grace |
+| GET | `/attempts/:aid` | Result. `review` (correct answers) appears per the quiz's `showAnswers`: `after_submit`, `after_close`, `never` |
+
+## Projects, grades, certificates (students): `/api/cohorts`
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/:id/submission` | My team's project (or mine if I have no team) → `{ submission, owner, teamName, closesAt, canEdit, lockedReason }` |
+| PUT | `/:id/submission` | `{ title, summary (10–1000), repoUrl, liveUrl?, videoUrl?, slidesUrl? }` (full http/https links). Any teammate can save. `403 SUBMISSION_LOCKED` after the deadline or once approved. Editing after "changes requested" returns it to pending |
+| GET | `/:id/grades` | `{ released: false }` until an admin releases; then `{ released, max, scores (incl. quizzes), total, complete, comment }` |
+| GET | `/:id/certificate` | `{ certificate }` (null if none, or revoked) |
+
+## Public (no login): `/api/public`
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/certificates/:code` | Case-insensitive. `{ valid: true, name, studentId, cohortName, issuedAt }`. Revoked → `{ valid: false, code, cohortName }` with no name. Unknown → `404 CERTIFICATE_NOT_FOUND` |
+| GET | `/showcase?cohort=slug` | Approved **and** featured projects: title, summary, links, team name, member names, cohort. No emails |
 
 ## Profiles: `/api/profiles`
 
@@ -103,7 +131,29 @@ Issued the moment someone joins a cohort by any route (accepted application, dir
 | PATCH | `/class-sessions/:sid` | Any of the above (e.g. add `recordingUrl` afterwards) |
 | DELETE | `/class-sessions/:sid` | Also deletes its attendance |
 | GET | `/class-sessions/:sid/attendance` | `{ session, items: [{ user, status \| null }] }` |
-| PUT | `/class-sessions/:sid/attendance` | `{ records: [{ userId, status: present\|late\|absent\|excused }] }`. Upserts, members only |
+| PUT | `/class-sessions/:sid/attendance` | `{ records: [{ userId, status: present\|late\|absent\|excused }] }`. Upserts, members only. Sets `source: manual`, overriding an auto mark. The roster returns `{ user, status, source, joinedAt }` |
+
+### Quizzes (admin)
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/quizzes/parse` | `{ json }` → the clean quiz, or `400` with issue paths. Accepts code fences and a bare array. Saves nothing |
+| GET / POST | `/cohorts/:id/quizzes` | List with counts / create `{ title, description?, questions[{ question, options (2–6), answer: "A".."F", explanation? }], published?, timeLimitMinutes?, opensAt?, closesAt?, attemptsAllowed?, showAnswers? }` |
+| GET / PATCH / DELETE | `/quizzes/:qid` | Questions lock once anyone has attempted (`409 QUIZ_HAS_ATTEMPTS`, also blocks delete). Settings accept `null` to clear. Publishing needs questions |
+| GET | `/quizzes/:qid/results` | `{ quiz, summary { students, taken, averageScore }, items[] }` per active member |
+
+### Projects, grades and certificates (admin)
+| Method | Path | Notes |
+|---|---|---|
+| PUT | `/cohorts/:id/project-settings` | `{ gradesReleased?, submissionsCloseAt? (null clears) }` |
+| GET | `/cohorts/:id/submissions` | `{ items[] (with teamName, members), missing[] }`: teams and team-less members who haven't submitted |
+| PATCH | `/submissions/:sid` | `{ reviewStatus?: pending\|approved\|changes_requested, feedback?, featured? }`. `409 NOT_APPROVED` when featuring unapproved work; un-approving un-features |
+| GET | `/cohorts/:id/grades` | `{ max, gradesReleased, items[] }` per active member: `scores` (research, collaboration, functionality, ui, presentation), `quizzes` (computed), `total`, `complete`, `comment`, `certificate` |
+| PUT | `/cohorts/:id/grades` | `{ records: [{ userId, scores?, comment? }] }`. Each score 0..its max; `null` clears one part, a missing part is untouched. `400 NOT_A_MEMBER` |
+| PUT | `/cohorts/:id/teams/:teamId/grades` | `{ scores }` applied to every active team member |
+| GET / POST | `/cohorts/:id/certificates` | List / issue `{ userIds? , minTotal? (default 50) }` → `{ issued, skipped }`. Holders of a valid one are skipped; a revoked one is reinstated with a fresh name copy |
+| POST | `/certificates/:cid/revoke` | `{ reason }` |
+
+Marks: research 10, quizzes 10, collaboration 15, functionality 30, UI 15, presentation 20 = 100. The quiz mark is the average of a student's best percentage over the cohort's published quizzes (untaken = 0) × 10.
 
 ### Users and login tracking
 | Method | Path | Notes |
@@ -118,4 +168,4 @@ Issued the moment someone joins a cohort by any route (accepted application, dir
 
 ## Login event types
 
-`signup`, `login`, `login_failed` (reason: `bad_password`, `unknown_email`, `account_suspended`), `logout`, `session_revoked`, `password_changed`, `password_reset`, `account_suspended`. Each event stores `ip`, `userAgent`, `device { browser, os, type }`, `location { country, region, city, label }`, and `actor` when an admin caused it.
+`signup`, `login`, `login_failed` (reason: `bad_password`, `unknown_email`, `account_suspended`), `logout`, `session_revoked`, `password_changed`, `password_reset`, `account_suspended`, `email_changed` (reason `old -> new`). Each event stores `ip`, `userAgent`, `device { browser, os, type }`, `location { country, region, city, label }`, and `actor` when an admin caused it.

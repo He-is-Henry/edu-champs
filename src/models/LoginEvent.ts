@@ -9,6 +9,7 @@ export const LOGIN_EVENT_TYPES = [
   "session_revoked",
   "password_changed",
   "password_reset",
+  "email_changed",
   "account_suspended",
 ] as const;
 

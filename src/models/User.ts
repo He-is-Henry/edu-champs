@@ -11,6 +11,9 @@ const userSchema = new Schema(
     // IANA zone such as "Africa/Lagos". Detected by the browser, and the user can change it.
     timezone: { type: String, trim: true },
     status: { type: String, enum: ["active", "suspended"], default: "active" },
+    // Kept so a change can be reviewed, and reverted once email sending exists
+    previousEmail: String,
+    emailChangedAt: Date,
     suspendedReason: String,
     suspendedAt: Date,
     suspendedBy: { type: Schema.Types.ObjectId, ref: "User" },

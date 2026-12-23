@@ -46,3 +46,8 @@ export const changePasswordSchema = z.object({
   currentPassword: z.string().min(1),
   newPassword: password,
 });
+
+export const changeEmailSchema = z.object({
+  currentPassword: z.string().min(1),
+  newEmail: z.string().trim().toLowerCase().pipe(z.email()),
+});

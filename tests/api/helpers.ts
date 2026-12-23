@@ -79,7 +79,8 @@ export async function loginAs(
 
 /** Create an admin and log them in. */
 export async function adminLogin() {
-  const admin = await makeUser({ name: "Admin", email: "admin@example.com", role: "admin" });
+  // Reuse the admin if a test sets up twice
+  const admin = (await User.findOne({ email: "admin@example.com" })) ?? (await makeUser({ name: "Admin", email: "admin@example.com", role: "admin" }));
   return { admin, ...(await loginAs(admin.email)) };
 }
 

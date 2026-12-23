@@ -15,12 +15,16 @@ import { badRequest, conflict, notFound } from "../../utils/httpError";
 import { escapeRegex, oid, pageSchema, slugify } from "../../utils/misc";
 import { createEnrollment } from "../../utils/enroll";
 import { generateInviteCode, generateTempPassword } from "../../utils/tokens";
+import { adminProjectsRouter } from "../projects/projects.admin.routes";
+import { adminQuizzesRouter } from "../quizzes/quizzes.admin.routes";
 import { adminApplicationsRouter } from "../applications/applications.admin.routes";
 import { logEvent, revokeAllSessions, revokeSession } from "../auth/auth.service";
 
 export const adminRouter = Router();
 adminRouter.use(authenticate, requireAdmin);
 adminRouter.use(adminApplicationsRouter);
+adminRouter.use(adminQuizzesRouter);
+adminRouter.use(adminProjectsRouter);
 
 const optionalDate = z.coerce.date().optional();
 const url = z.url().optional().or(z.literal("").transform(() => undefined));
@@ -271,10 +275,11 @@ adminRouter.get("/class-sessions/:sid/attendance", async (req, res) => {
     ),
     Attendance.find({ session: id }),
   ]);
-  const markBy = new Map(marks.map((m) => [String(m.user), m.status]));
+  const markBy = new Map(marks.map((m) => [String(m.user), m]));
   const items = members.map((m) => {
     const u = m.user as unknown as { id: string; name: string; email: string; country?: string };
-    return { user: u, status: markBy.get(u.id) ?? null };
+    const mark = markBy.get(u.id);
+    return { user: u, status: mark?.status ?? null, source: mark?.source ?? null, joinedAt: mark?.joinedAt ?? null };
   });
   res.json({ session, items });
 });
@@ -307,7 +312,7 @@ adminRouter.put("/class-sessions/:sid/attendance", async (req, res) => {
     records.map((r) => ({
       updateOne: {
         filter: { session: session._id, user: r.userId },
-        update: { $set: { status: r.status, markedBy: req.auth!.userId } },
+        update: { $set: { status: r.status, markedBy: req.auth!.userId, source: "manual" } },
         upsert: true,
       },
     })),

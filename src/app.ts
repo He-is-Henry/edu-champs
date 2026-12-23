@@ -5,6 +5,9 @@ import helmet from "helmet";
 import { env } from "./config/env";
 import { errorHandler, notFoundHandler } from "./middleware/errors";
 import { adminRouter } from "./modules/admin/admin.routes";
+import { projectsPublicRouter } from "./modules/projects/projects.public.routes";
+import { projectsStudentRouter } from "./modules/projects/projects.student.routes";
+import { quizzesRouter } from "./modules/quizzes/quizzes.student.routes";
 import { publicRouter } from "./modules/applications/applications.public.routes";
 import { authRouter } from "./modules/auth/auth.routes";
 import { cohortsRouter } from "./modules/cohorts/cohorts.routes";
@@ -24,8 +27,11 @@ export function createApp() {
   app.get("/api/health", (_req, res) => res.json({ ok: true }));
   app.use("/api/auth", authRouter);
   app.use("/api/cohorts", cohortsRouter);
+  app.use("/api/cohorts", projectsStudentRouter);
   app.use("/api/profiles", profilesRouter);
   app.use("/api/public", publicRouter);
+  app.use("/api/public", projectsPublicRouter);
+  app.use("/api/quizzes", quizzesRouter);
   app.use("/api/admin", adminRouter);
 
   app.use(notFoundHandler);

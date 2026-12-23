@@ -7,11 +7,12 @@ import { AuthSession } from "../../models/AuthSession";
 import { Enrollment, INACTIVE_ENROLLMENT } from "../../models/Enrollment";
 import { LoginEvent } from "../../models/LoginEvent";
 import { User } from "../../models/User";
-import { badRequest, forbidden, notFound, unauthorized } from "../../utils/httpError";
+import { badRequest, conflict, forbidden, notFound, unauthorized } from "../../utils/httpError";
 import { oid } from "../../utils/misc";
 import { createEnrollment } from "../../utils/enroll";
 import { hashToken } from "../../utils/tokens";
 import {
+  changeEmailSchema,
   changePasswordSchema,
   joinSchema,
   loginSchema,
@@ -112,6 +113,32 @@ authRouter.post("/change-password", async (req, res) => {
     exceptSessionId: req.auth!.sessionId,
   });
   res.json({ ok: true, otherSessionsRevoked: revoked });
+});
+
+/**
+ * Change the login email. This is the sensitive one: whoever controls the email can reset the
+ * password later, so someone with brief access to an open session must not be able to swap it.
+ * Hence the current password is required, other devices are signed out, and the old address is
+ * kept and logged. Once email sending exists, the new address will also have to confirm.
+ */
+authRouter.post("/change-email", async (req, res) => {
+  const { currentPassword, newEmail } = changeEmailSchema.parse(req.body);
+  const user = await User.findById(req.auth!.userId).select("+passwordHash");
+  if (!user || !(await bcrypt.compare(currentPassword, user.passwordHash))) {
+    throw badRequest("Current password is incorrect", "INVALID_CREDENTIALS");
+  }
+  if (newEmail === user.email) throw badRequest("That is already your email", "SAME_EMAIL");
+  if (await User.exists({ email: newEmail, _id: { $ne: user._id } })) {
+    throw conflict("That email is already used by another account", "EMAIL_TAKEN");
+  }
+  const oldEmail = user.email;
+  user.previousEmail = oldEmail;
+  user.emailChangedAt = new Date();
+  user.email = newEmail;
+  await user.save();
+  await logEvent(req, { type: "email_changed", user: user._id, email: newEmail, reason: `${oldEmail} -> ${newEmail}` });
+  const revoked = await revokeAllSessions(user.id, "email_changed", req, { exceptSessionId: req.auth!.sessionId });
+  res.json({ user, otherSessionsRevoked: revoked });
 });
 
 // Join another cohort with an invite code (existing accounts)
