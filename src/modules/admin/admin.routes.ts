@@ -10,7 +10,7 @@ import { AuthSession } from "../../models/AuthSession";
 import { ClassSession } from "../../models/ClassSession";
 import { Cohort } from "../../models/Cohort";
 import { Enrollment, INACTIVE_ENROLLMENT } from "../../models/Enrollment";
-import { LoginEvent } from "../../models/LoginEvent";
+import { LOGIN_EVENT_TYPES, LoginEvent } from "../../models/LoginEvent";
 import { Team } from "../../models/Team";
 import { User } from "../../models/User";
 import { badRequest, conflict, notFound } from "../../utils/httpError";
@@ -51,6 +51,31 @@ adminRouter.get("/stats", async (_req, res) => {
     LoginEvent.find().sort({ createdAt: -1 }).limit(10).populate("user", "name email"),
   ]);
   res.json({ users, students, cohorts, pendingApplications, activeSessions, byCountry, recentEvents: recent });
+});
+
+// Full login and security log, newest first, loaded a page at a time. `before` is the `nextBefore` of the previous page
+// (time + id, so events logged in the same millisecond are neither skipped nor repeated).
+adminRouter.get("/login-events", async (req, res) => {
+  const q = z
+    .object({
+      before: z.string().optional(),
+      limit: z.coerce.number().int().min(1).max(100).default(50),
+      type: z.enum(LOGIN_EVENT_TYPES).optional(),
+    })
+    .parse(req.query);
+  const filter: Record<string, unknown> = {};
+  if (q.before) {
+    const [iso, id] = q.before.split("_");
+    const at = new Date(iso);
+    if (Number.isNaN(at.getTime()) || !id) throw badRequest("Invalid cursor");
+    filter.$or = [{ createdAt: { $lt: at } }, { createdAt: at, _id: { $lt: oid(id, "Cursor") } }];
+  }
+  if (q.type) filter.type = q.type;
+  const items = await LoginEvent.find(filter).sort({ createdAt: -1, _id: -1 }).limit(q.limit + 1).populate("user", "name email");
+  const more = items.length > q.limit;
+  const page = more ? items.slice(0, q.limit) : items;
+  const last = page[page.length - 1];
+  res.json({ items: page, nextBefore: more && last ? `${last.createdAt.toISOString()}_${last.id}` : null });
 });
 
 // ---------------------------------------------------------------- cohorts

@@ -185,3 +185,35 @@ describe("health check", () => {
     jobStatus.lastRunAt = null;
   });
 });
+
+describe("security log", () => {
+  it("lets an admin page through every login event, and filter by type", async () => {
+    const admin = await adminLogin();
+    const u = await studentLogin({ name: "Ada" });
+    await loginAs(u.user.email, { password: "wrong-password" }); // failed attempt
+    await loginAs(u.user.email);
+    await loginAs(u.user.email);
+
+    const first = await request(app).get("/api/admin/login-events?limit=2").set(admin.auth).expect(200);
+    expect(first.body.items).toHaveLength(2);
+    expect(first.body.nextBefore).toBeTruthy();
+
+    const seen = new Set<string>(first.body.items.map((e: { id: string }) => e.id));
+    let next: string | null = first.body.nextBefore;
+    while (next) {
+      const page = await request(app).get(`/api/admin/login-events?limit=2&before=${encodeURIComponent(next)}`).set(admin.auth);
+      for (const e of page.body.items) {
+        expect(seen.has(e.id)).toBe(false); // no repeats across pages
+        seen.add(e.id);
+      }
+      next = page.body.nextBefore;
+    }
+    expect(seen.size).toBe(await LoginEvent.countDocuments());
+
+    const failed = await request(app).get("/api/admin/login-events?type=login_failed").set(admin.auth);
+    expect(failed.body.items.length).toBeGreaterThan(0);
+    expect(failed.body.items.every((e: { type: string }) => e.type === "login_failed")).toBe(true);
+
+    expect((await request(app).get("/api/admin/login-events").set(u.auth)).status).toBe(403);
+  });
+});

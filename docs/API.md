@@ -195,6 +195,8 @@ Automatic: session reminders 15 min before start; task reminders and quiz-closin
 
 **Health: `GET /api/health`** (no login): `{ ok, db, reminders: { running, lastRunAt, lastError } }`. Answers **503** when the database is disconnected or the reminder loop hasn't ticked for 3 minutes. Point an uptime monitor (UptimeRobot, every 5 min, email alerts) here: it keeps a sleeping host awake and tells you if reminders stop.
 
+**Security log: `GET /api/admin/login-events`** (admin): `?limit=` (1–100, default 50), `?type=` (any login event type), `?before=` (the previous page's `nextBefore`). Returns `{ items[], nextBefore }`, `nextBefore` null at the end.
+
 ## Limits and retention
 - Devices: `MAX_SESSIONS_PER_USER` (default 5). A new login beyond that signs out the least recently used device (`session_revoked`, reason `session_limit`).
 - Login history: deleted automatically after `LOGIN_EVENT_RETENTION_DAYS` (default 180) by a TTL index. Expired or revoked device sessions are cleaned 30 days later. Changing the retention later needs a `collMod` on the index.
