@@ -24,18 +24,13 @@ export interface PushTarget {
 }
 export type PushSender = (target: PushTarget, payload: string) => Promise<void>;
 
-export const pushConfigured = () =>
-  !!(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY);
+export const pushConfigured = () => !!(env.VAPID_PUBLIC_KEY?.trim() && env.VAPID_PRIVATE_KEY?.trim());
 
 let configured = false;
 const defaultSender: PushSender = async (target, payload) => {
   if (!pushConfigured()) return;
   if (!configured) {
-    setVapidDetails(
-      env.VAPID_SUBJECT,
-      env.VAPID_PUBLIC_KEY!,
-      env.VAPID_PRIVATE_KEY!,
-    );
+    setVapidDetails(env.VAPID_SUBJECT, env.VAPID_PUBLIC_KEY!, env.VAPID_PRIVATE_KEY!);
     configured = true;
   }
   await sendNotification(target, payload, { TTL: 3600, timeout: 5000 });
@@ -47,30 +42,18 @@ export function setPushSender(fn: PushSender | null) {
   sender = fn ?? defaultSender;
 }
 
-async function pushTo(
-  userIds: string[],
-  n: Required<Pick<NotifyInput, "title" | "body" | "url" | "category">>,
-) {
+async function pushTo(userIds: string[], n: Required<Pick<NotifyInput, "title" | "body" | "url" | "category">>) {
   if (!userIds.length) return;
   const subs = await PushSubscription.find({ user: { $in: userIds } });
-  const payload = JSON.stringify({
-    title: n.title,
-    body: n.body,
-    url: n.url,
-    tag: n.category,
-  });
+  const payload = JSON.stringify({ title: n.title, body: n.body, url: n.url, tag: n.category });
   await Promise.allSettled(
     subs.map(async (s) => {
       try {
-        await sender(
-          { endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } },
-          payload,
-        );
+        await sender({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, payload);
       } catch (err) {
         // 404/410 mean the browser dropped this subscription for good
         const status = (err as { statusCode?: number }).statusCode;
-        if (status === 404 || status === 410)
-          await PushSubscription.deleteOne({ _id: s._id });
+        if (status === 404 || status === 410) await PushSubscription.deleteOne({ _id: s._id });
       }
     }),
   );
@@ -81,36 +64,19 @@ async function pushTo(
  * (see dedupeKey) and never throws: a failed notification must not break the action that caused it.
  * Returns how many people were newly notified.
  */
-export async function notify(
-  userIds: string[],
-  input: NotifyInput,
-): Promise<number> {
+export async function notify(userIds: string[], input: NotifyInput): Promise<number> {
   try {
     const ids = [...new Set(userIds.map(String))];
     if (!ids.length) return 0;
-    const users = await User.find(
-      { _id: { $in: ids }, status: "active" },
-      "notifyPrefs",
-    );
-    const wanted = users
-      .filter((u) => input.force || u.notifyPrefs?.[input.category] !== false)
-      .map((u) => u.id as string);
+    const users = await User.find({ _id: { $in: ids }, status: "active" }, "notifyPrefs");
+    const wanted = users.filter((u) => input.force || u.notifyPrefs?.[input.category] !== false).map((u) => u.id as string);
     if (!wanted.length) return 0;
 
-    const n = {
-      category: input.category,
-      title: input.title,
-      body: input.body ?? "",
-      url: input.url ?? "/dashboard",
-    };
+    const n = { category: input.category, title: input.title, body: input.body ?? "", url: input.url ?? "/dashboard" };
     const key = input.dedupeKey ?? randomUUID();
     const result = await Notification.bulkWrite(
       wanted.map((user) => ({
-        updateOne: {
-          filter: { user, dedupeKey: key },
-          update: { $setOnInsert: { ...n, user, dedupeKey: key } },
-          upsert: true,
-        },
+        updateOne: { filter: { user, dedupeKey: key }, update: { $setOnInsert: { ...n, user, dedupeKey: key } }, upsert: true },
       })),
     );
     // upsertedIds maps the position in `wanted` to the new row: those are the people who hadn't heard yet
@@ -125,9 +91,6 @@ export async function notify(
 
 /** Everyone currently in a cohort. */
 export async function cohortMemberIds(cohortId: unknown): Promise<string[]> {
-  const rows = await Enrollment.find(
-    { cohort: cohortId as string, status: { $nin: INACTIVE_ENROLLMENT } },
-    "user",
-  );
+  const rows = await Enrollment.find({ cohort: cohortId as string, status: { $nin: INACTIVE_ENROLLMENT } }, "user");
   return rows.map((r) => String(r.user));
 }

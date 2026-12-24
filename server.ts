@@ -11,6 +11,12 @@ async function main() {
 
   createApp().listen(env.PORT, () => {
     console.log(`Server is running at http://localhost:${env.PORT}`);
+    const missing = ["VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY"].filter((k) => !env[k as "VAPID_PUBLIC_KEY"]?.trim());
+    console.log(
+      missing.length
+        ? `[push] OFF: ${missing.join(" and ")} not set (loaded from ${process.cwd()}/.env). Run npm run vapid.`
+        : `[push] ON (subject ${env.VAPID_SUBJECT})`,
+    );
   });
 }
 
