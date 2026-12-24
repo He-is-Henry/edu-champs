@@ -42,7 +42,8 @@ describe("describeClient", () => {
   });
 
   it("labels private addresses as local instead of guessing a location", () => {
-    expect(describeClient("192.168.1.5", CHROME_WIN).location.label).toBe("Local network");
+    expect(describeClient("192.168.1.5", CHROME_WIN).location.label).toBe("Private network");
+    expect(describeClient("127.0.0.1", CHROME_WIN).location.label).toBe("This computer (local)");
   });
 
   it("resolves a public IP to a country", () => {

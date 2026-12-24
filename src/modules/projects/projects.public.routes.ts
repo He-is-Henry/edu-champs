@@ -3,6 +3,7 @@ import { Certificate } from "../../models/Certificate";
 import { Cohort } from "../../models/Cohort";
 import { Enrollment, INACTIVE_ENROLLMENT } from "../../models/Enrollment";
 import { Submission } from "../../models/Submission";
+import { Task } from "../../models/Task";
 import { Team } from "../../models/Team";
 import { User } from "../../models/User";
 import { notFound } from "../../utils/httpError";
@@ -31,6 +32,8 @@ projectsPublicRouter.get("/showcase", async (req, res) => {
   const cohorts = await Cohort.find({ status: { $ne: "draft" }, ...(slug ? { slug } : {}) }, "name slug");
   const byId = new Map(cohorts.map((c) => [c.id as string, c]));
   const subs = await Submission.find({ cohort: { $in: cohorts.map((c) => c._id) }, featured: true, reviewStatus: "approved" }).sort({ updatedAt: -1 });
+  const tasks = await Task.find({ _id: { $in: subs.map((x) => x.task) } }, "isFinal");
+  const finalTask = new Set(tasks.filter((t) => t.isFinal).map((t) => t.id as string));
   const teams = await Team.find({ _id: { $in: subs.map((s) => s.team).filter(Boolean) } }, "name");
   const teamName = new Map(teams.map((t) => [t.id as string, t.name]));
 
@@ -51,6 +54,7 @@ projectsPublicRouter.get("/showcase", async (req, res) => {
         liveUrl: s.liveUrl || null,
         videoUrl: s.videoUrl || null,
         slidesUrl: s.slidesUrl || null,
+        isFinal: finalTask.has(String(s.task)),
         team: s.team ? (teamName.get(String(s.team)) ?? null) : null,
         members: enrolls.map((e) => e.user.name).sort(),
         cohort: { name: cohort.name, slug: cohort.slug },

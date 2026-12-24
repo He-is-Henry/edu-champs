@@ -19,8 +19,9 @@ const cohortSchema = new Schema(
     // Student IDs look like EC5C-0001: a short prefix plus a running number per cohort.
     idPrefix: { type: String, uppercase: true, trim: true },
     studentSeq: { type: Number, default: 0 },
-    // Project submissions stop being editable after this. Grades stay hidden from students until released.
+    // Legacy: deadlines now live on each Task. Kept only so the migration can carry an old value over.
     submissionsCloseAt: Date,
+    // Grades stay hidden from students until released.
     gradesReleased: { type: Boolean, default: false },
     // Open cohorts show on the public /apply page. Admins accept or reject each application.
     applications: {

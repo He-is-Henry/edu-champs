@@ -1,3 +1,4 @@
+import { cohortMemberIds, notify } from "../../utils/notify";
 import { Router } from "express";
 import { Types } from "mongoose";
 import { Certificate } from "../../models/Certificate";
@@ -5,13 +6,15 @@ import { Cohort } from "../../models/Cohort";
 import { Enrollment, INACTIVE_ENROLLMENT } from "../../models/Enrollment";
 import { Grade } from "../../models/Grade";
 import { Submission } from "../../models/Submission";
+import { Task } from "../../models/Task";
 import { Team } from "../../models/Team";
 import { User } from "../../models/User";
 import { badRequest, conflict, notFound } from "../../utils/httpError";
 import { certificateCode } from "../../utils/certificateCode";
 import { GRADE_PARTS, MANUAL_PARTS, isComplete, quizMarks, totalOf } from "../../utils/grading";
 import { oid } from "../../utils/misc";
-import { gradesSchema, issueSchema, projectSettingsSchema, reviewSchema, revokeSchema, scoresSchema, teamGradesSchema } from "./projects.schemas";
+import { membersWithOwnerKey, ownerKeyFor } from "../../utils/owners";
+import { gradesSchema, issueSchema, projectSettingsSchema, reviewSchema, revokeSchema, scoresSchema, taskSchema, taskUpdateSchema, teamGradesSchema } from "./projects.schemas";
 
 // Mounted inside the admin router, so every route here already requires an admin.
 export const adminProjectsRouter = Router();
@@ -25,43 +28,110 @@ async function loadCohort(id: unknown) {
 adminProjectsRouter.put("/cohorts/:id/project-settings", async (req, res) => {
   const cohort = await loadCohort(req.params.id);
   const body = projectSettingsSchema.parse(req.body);
+  const releasing = body.gradesReleased === true && !cohort.gradesReleased;
   if (body.gradesReleased !== undefined) cohort.gradesReleased = body.gradesReleased;
-  if (body.submissionsCloseAt !== undefined) cohort.submissionsCloseAt = body.submissionsCloseAt ?? undefined;
   await cohort.save();
-  res.json({ gradesReleased: cohort.gradesReleased, submissionsCloseAt: cohort.submissionsCloseAt ?? null });
+  if (releasing) {
+    await notify(await cohortMemberIds(cohort.id), {
+      category: "grades",
+      title: "Your grades are out",
+      body: `Your grade for ${cohort.name} is ready to view.`,
+      url: `/cohorts/${cohort.id}`,
+      dedupeKey: `grades:${cohort.id}`,
+    });
+  }
+  res.json({ gradesReleased: cohort.gradesReleased });
 });
 
-// ------------------------------------------------------------------ submissions
+// ------------------------------------------------------------------ tasks
 
-adminProjectsRouter.get("/cohorts/:id/submissions", async (req, res) => {
+async function loadTask(id: unknown) {
+  const task = await Task.findById(oid(id, "Task"));
+  if (!task) throw notFound("Task not found");
+  return task;
+}
+
+/** Told once, the first time a task goes live. */
+const announceTask = async (task: InstanceType<typeof Task>) =>
+  notify(await cohortMemberIds(task.cohort), {
+    category: "tasks",
+    title: `New ${task.isFinal ? "final project" : task.kind}: ${task.title}`,
+    body: task.dueAt ? "Open the cohort page to see the details and deadline." : "Open the cohort page to see the details.",
+    url: `/cohorts/${task.cohort}`,
+    dedupeKey: `task:${task.id}`,
+  });
+
+adminProjectsRouter.get("/cohorts/:id/tasks", async (req, res) => {
   const cohort = await loadCohort(req.params.id);
+  const tasks = await Task.find({ cohort: cohort._id }).sort({ createdAt: 1 });
+  const counts = await Submission.aggregate([{ $match: { cohort: cohort._id } }, { $group: { _id: "$task", n: { $sum: 1 } } }]);
+  const submitted = new Map(counts.map((c) => [String(c._id), c.n as number]));
+  const expected = {
+    team: new Set((await membersWithOwnerKey(cohort._id, "team")).map((m) => m.ownerKey)).size,
+    individual: new Set((await membersWithOwnerKey(cohort._id, "individual")).map((m) => m.ownerKey)).size,
+  };
+  res.json({ items: tasks.map((t) => ({ ...t.toJSON(), submitted: submitted.get(t.id) ?? 0, expected: expected[t.mode] })) });
+});
+
+adminProjectsRouter.post("/cohorts/:id/tasks", async (req, res) => {
+  const cohort = await loadCohort(req.params.id);
+  const body = taskSchema.parse(req.body);
+  const task = await Task.create({ ...body, dueAt: body.dueAt ?? undefined, cohort: cohort._id, createdBy: req.auth!.userId });
+  if (task.published) await announceTask(task);
+  res.status(201).json(task);
+});
+
+adminProjectsRouter.get("/tasks/:tid", async (req, res) => {
+  res.json(await loadTask(req.params.tid));
+});
+
+adminProjectsRouter.patch("/tasks/:tid", async (req, res) => {
+  const task = await loadTask(req.params.tid);
+  const body = taskUpdateSchema.parse(req.body);
+  const wasPublished = task.published;
+  const hasSubs = await Submission.exists({ task: task._id });
+  // Changing who a task belongs to after work came in would orphan that work
+  if (body.mode && body.mode !== task.mode && hasSubs) throw conflict("Work has already been submitted, so team/individual can't change.", "TASK_HAS_SUBMISSIONS");
+  if (task.kind === "assignment" && body.mode === "team") throw badRequest("Assignments are always individual", "VALIDATION_ERROR");
+  if (body.isFinal && task.kind !== "project") throw badRequest("Only projects can be final projects", "VALIDATION_ERROR");
+  task.set({ ...body, dueAt: body.dueAt === null ? undefined : (body.dueAt ?? task.dueAt) });
+  if (body.dueAt !== undefined) task.reminderSentAt = undefined; // a new deadline deserves a new reminder
+  await task.save();
+  if (task.published && !wasPublished) await announceTask(task);
+  res.json(task);
+});
+
+adminProjectsRouter.delete("/tasks/:tid", async (req, res) => {
+  const task = await loadTask(req.params.tid);
+  if (await Submission.exists({ task: task._id })) throw conflict("Work has been submitted. Unpublish it instead of deleting it.", "TASK_HAS_SUBMISSIONS");
+  await task.deleteOne();
+  res.status(204).end();
+});
+
+/** Everything handed in for one task, plus who hasn't yet. */
+adminProjectsRouter.get("/tasks/:tid/submissions", async (req, res) => {
+  const task = await loadTask(req.params.tid);
   const [subs, teams, enrollments] = await Promise.all([
-    Submission.find({ cohort: cohort._id }).sort({ createdAt: 1 }),
-    Team.find({ cohort: cohort._id }).sort({ name: 1 }),
-    Enrollment.find({ cohort: cohort._id, status: { $nin: INACTIVE_ENROLLMENT } }).populate<{ user: InstanceType<typeof User> }>("user", "name"),
+    Submission.find({ task: task._id }).sort({ createdAt: 1 }),
+    Team.find({ cohort: task.cohort }),
+    Enrollment.find({ cohort: task.cohort, status: { $nin: INACTIVE_ENROLLMENT } }).populate<{ user: InstanceType<typeof User> }>("user", "name"),
   ]);
   const teamName = new Map(teams.map((t) => [t.id as string, t.name]));
-  const membersOf = (key: string) =>
-    enrollments.filter((e) => (e.team ? `team:${e.team}` : `user:${e.user.id}`) === key).map((e) => e.user.name);
+  const ownerOf = (e: (typeof enrollments)[number]) => ownerKeyFor({ team: e.team, user: e.user.id }, task.mode);
+  const membersOf = (key: string) => enrollments.filter((e) => ownerOf(e) === key).map((e) => e.user.name);
 
-  const items = subs.map((s) => ({
-    ...s.toJSON(),
-    teamName: s.team ? (teamName.get(String(s.team)) ?? null) : null,
-    members: membersOf(s.ownerKey),
-  }));
-  // Teams (and people with no team) that haven't submitted yet
+  const items = subs.map((s) => ({ ...s.toJSON(), teamName: s.team ? (teamName.get(String(s.team)) ?? null) : null, members: membersOf(s.ownerKey) }));
   const have = new Set(subs.map((s) => s.ownerKey));
-  const missing = [
-    ...teams.filter((t) => !have.has(`team:${t.id}`) && membersOf(`team:${t.id}`).length).map((t) => ({ name: t.name, members: membersOf(`team:${t.id}`) })),
-    ...enrollments.filter((e) => !e.team && !have.has(`user:${e.user.id}`)).map((e) => ({ name: null, members: [e.user.name] })),
-  ];
-  res.json({ items, missing });
+  const owners = [...new Set(enrollments.map(ownerOf))].filter((k) => !have.has(k));
+  const missing = owners.map((k) => ({ name: k.startsWith("team:") ? (teamName.get(k.slice(5)) ?? null) : null, members: membersOf(k) }));
+  res.json({ task, items, missing });
 });
 
 adminProjectsRouter.patch("/submissions/:sid", async (req, res) => {
   const sub = await Submission.findById(oid(req.params.sid, "Submission"));
   if (!sub) throw notFound("Submission not found");
   const body = reviewSchema.parse(req.body);
+  const before = sub.reviewStatus;
   if (body.reviewStatus) {
     sub.reviewStatus = body.reviewStatus;
     sub.reviewedBy = new Types.ObjectId(req.auth!.userId);
@@ -70,10 +140,29 @@ adminProjectsRouter.patch("/submissions/:sid", async (req, res) => {
   }
   if (body.feedback !== undefined) sub.feedback = body.feedback;
   if (body.featured !== undefined) {
+    if (body.featured && (await Task.exists({ _id: sub.task, kind: "assignment" }))) throw conflict("Only projects can be featured in the showcase.", "NOT_A_PROJECT");
     if (body.featured && sub.reviewStatus !== "approved") throw conflict("Approve the project before featuring it.", "NOT_APPROVED");
     sub.featured = body.featured;
   }
+  const statusChanged = !!body.reviewStatus && body.reviewStatus !== "pending" && body.reviewStatus !== before;
   await sub.save();
+  if (statusChanged) {
+    const approved = sub.reviewStatus === "approved";
+    const team = await Enrollment.find(
+      sub.team
+        ? { cohort: sub.cohort, team: sub.team, status: { $nin: INACTIVE_ENROLLMENT } }
+        : { cohort: sub.cohort, user: sub.submittedBy, status: { $nin: INACTIVE_ENROLLMENT } },
+      "user",
+    );
+    await notify(team.map((e) => String(e.user)), {
+      category: "projects",
+      title: approved ? `"${sub.title}" was approved` : `Changes requested on "${sub.title}"`,
+      body: sub.feedback || (approved ? "Well done." : "Open the project to see what to change."),
+      url: `/cohorts/${sub.cohort}`,
+      // A new key each time the status flips, so a later re-review is still announced
+      dedupeKey: `submission:${sub.id}:${sub.reviewStatus}:${sub.reviewedAt?.getTime()}`,
+    });
+  }
   res.json({ submission: sub });
 });
 
@@ -212,6 +301,14 @@ adminProjectsRouter.post("/cohorts/:id/certificates", async (req, res) => {
       }
     }
     issued++;
+    const fresh = await Certificate.findOne({ cohort: cohort._id, user: r.user.id });
+    await notify([r.user.id], {
+      category: "certificates",
+      title: "Your certificate is ready",
+      body: `Your certificate for ${cohort.name} has been issued.`,
+      url: `/certificates/${fresh?.code}`,
+      dedupeKey: `certificate:${fresh?.id}:${fresh?.issuedAt?.getTime()}`,
+    });
   }
   res.status(201).json({ issued, skipped });
 });

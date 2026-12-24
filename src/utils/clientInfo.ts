@@ -41,8 +41,11 @@ export function describeClient(rawIp: string | undefined, userAgent = ""): Clien
   };
 
   let location: ClientInfo["location"] = { label: "Unknown location" };
-  if (isPrivateIp(ip)) {
-    location = { label: "Local network" };
+  if (ip === "127.0.0.1") {
+    location = { label: "This computer (local)" };
+  } else if (isPrivateIp(ip)) {
+    // In production this almost always means the server is behind a proxy and TRUST_PROXY isn't set
+    location = { label: "Private network" };
   } else {
     const geo = geoip.lookup(ip);
     if (geo) {

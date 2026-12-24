@@ -1,3 +1,4 @@
+import { cohortMemberIds, notify } from "../../utils/notify";
 import { Router } from "express";
 import { ZodError } from "zod";
 import { Enrollment, INACTIVE_ENROLLMENT } from "../../models/Enrollment";
@@ -102,8 +103,19 @@ adminQuizzesRouter.post("/cohorts/:id/quizzes", async (req, res) => {
     showAnswers: body.showAnswers ?? "after_submit",
     createdBy: req.auth!.userId,
   });
+  if (quiz.published) await announceQuiz(quiz);
   res.status(201).json(adminView(quiz));
 });
+
+/** Told once, the first time a quiz goes live (the dedupe key stops a publish/unpublish/publish loop from nagging). */
+const announceQuiz = async (quiz: InstanceType<typeof Quiz>) =>
+  notify(await cohortMemberIds(quiz.cohort), {
+    category: "quizzes",
+    title: `New quiz: ${quiz.title}`,
+    body: quiz.closesAt ? "Open the cohort page to take it before it closes." : "Open the cohort page to take it.",
+    url: `/cohorts/${quiz.cohort}`,
+    dedupeKey: `quiz:${quiz.id}`,
+  });
 
 const loadQuiz = async (id: unknown) => {
   const quiz = await Quiz.findById(oid(id, "Quiz"));
@@ -129,7 +141,9 @@ adminQuizzesRouter.patch("/quizzes/:qid", async (req, res) => {
   if (opensAt && closesAt && closesAt <= opensAt) throw badRequest("Closing time must be after opening time", "VALIDATION_ERROR");
   if (body.published && !(body.questions?.length ?? quiz.questions.length)) throw badRequest("Add questions before publishing", "NO_QUESTIONS");
 
+  const wasPublished = quiz.published;
   const updated = await Quiz.findByIdAndUpdate(quiz._id, settingsUpdate(body), { returnDocument: "after" });
+  if (updated?.published && !wasPublished) await announceQuiz(updated);
   res.json(adminView(updated!, attempts));
 });
 

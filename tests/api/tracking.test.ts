@@ -40,7 +40,7 @@ describe("login tracking", () => {
     const user = await makeUser();
     await loginAs(user.email, { ip: "192.168.1.20" });
     const session = await AuthSession.findOne({ user: user._id });
-    expect(session?.location?.label).toBe("Local network");
+    expect(session?.location?.label).toBe("Private network");
   });
 
   it("updates the session's last-seen location when the refresh token is used elsewhere", async () => {

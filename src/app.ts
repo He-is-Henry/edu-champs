@@ -5,6 +5,12 @@ import helmet from "helmet";
 import { env } from "./config/env";
 import { errorHandler, notFoundHandler } from "./middleware/errors";
 import { adminRouter } from "./modules/admin/admin.routes";
+import { agendaRouter } from "./modules/agenda/agenda.routes";
+import { publicBlogRouter } from "./modules/blog/blog.routes";
+import {
+  jobsRouter,
+  notificationsRouter,
+} from "./modules/notifications/notifications.routes";
 import { projectsPublicRouter } from "./modules/projects/projects.public.routes";
 import { projectsStudentRouter } from "./modules/projects/projects.student.routes";
 import { quizzesRouter } from "./modules/quizzes/quizzes.student.routes";
@@ -32,6 +38,10 @@ export function createApp() {
   app.use("/api/public", publicRouter);
   app.use("/api/public", projectsPublicRouter);
   app.use("/api/quizzes", quizzesRouter);
+  app.use("/api/notifications", notificationsRouter);
+  app.use("/api/jobs", jobsRouter);
+  app.use("/api/agenda", agendaRouter);
+  app.use("/api/public", publicBlogRouter);
   app.use("/api/admin", adminRouter);
 
   app.use(notFoundHandler);

@@ -1,3 +1,4 @@
+import { notify } from "../../utils/notify";
 import { Router } from "express";
 import { Types } from "mongoose";
 import { z } from "zod";
@@ -45,6 +46,13 @@ const load = async (id: string) => {
 adminApplicationsRouter.post("/applications/:aid/accept", async (req, res) => {
   const application = await load(req.params.aid);
   const { enrollment } = await acceptApplication(application, req.auth!.userId);
+  await notify([String(application.user)], {
+    category: "applications",
+    title: "You're in!",
+    body: enrollment.studentId ? `Your application was accepted. Your student ID is ${enrollment.studentId}.` : "Your application was accepted.",
+    url: `/cohorts/${application.cohort}`,
+    dedupeKey: `application:${application.id}:enrolled`,
+  });
   res.json({ application, studentId: enrollment.studentId });
 });
 
@@ -57,5 +65,12 @@ adminApplicationsRouter.post("/applications/:aid/reject", async (req, res) => {
   application.decidedAt = new Date();
   application.decidedBy = req.auth!.userId as never;
   await application.save();
+  await notify([String(application.user)], {
+    category: "applications",
+    title: "Update on your application",
+    body: reason ? `Your application wasn't accepted this time. ${reason}` : "Your application wasn't accepted this time.",
+    url: "/dashboard",
+    dedupeKey: `application:${application.id}:rejected`,
+  });
   res.json(application);
 });

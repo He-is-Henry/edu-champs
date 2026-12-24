@@ -12,6 +12,8 @@ const classSessionSchema = new Schema(
     meetUrl: { type: String, trim: true },
     recordingUrl: { type: String, trim: true },
     notes: { type: String, trim: true },
+    // Set once the "starting soon" notification has gone out, so it is never sent twice
+    reminderSentAt: Date,
   },
   { timestamps: true },
 );

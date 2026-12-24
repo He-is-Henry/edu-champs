@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { certificateCode } from "../../src/utils/certificateCode";
 import { GRADE_PARTS, isComplete, totalOf } from "../../src/utils/grading";
-import { gradesSchema, submissionSchema } from "../../src/modules/projects/projects.schemas";
+import { gradesSchema, submissionFields, taskSchema } from "../../src/modules/projects/projects.schemas";
 
 describe("grading", () => {
   it("marks add up to 100", () => {
@@ -26,15 +26,26 @@ describe("grading", () => {
   });
 });
 
-describe("submission links", () => {
+describe("submission rules", () => {
+  const project = submissionFields("project");
+  const assignment = submissionFields("assignment");
   const ok = { title: "Cool app", summary: "A cool app that does things.", repoUrl: "https://github.com/a/b" };
-  it("needs a real http(s) repo link", () => {
-    expect(submissionSchema.safeParse(ok).success).toBe(true);
-    expect(submissionSchema.safeParse({ ...ok, repoUrl: "github.com/a/b" }).success).toBe(false);
-    expect(submissionSchema.safeParse({ ...ok, repoUrl: "javascript:alert(1)" }).success).toBe(false);
+
+  it("a project needs a title, a description and a real http(s) code link", () => {
+    expect(project.safeParse(ok).success).toBe(true);
+    expect(project.safeParse({ ...ok, repoUrl: "github.com/a/b" }).success).toBe(false);
+    expect(project.safeParse({ ...ok, repoUrl: "javascript:alert(1)" }).success).toBe(false);
+    expect(project.safeParse({ ...ok, repoUrl: undefined }).success).toBe(false);
+    expect(project.safeParse({ ...ok, summary: "short" }).success).toBe(false);
+  });
+  it("an assignment needs an answer, a link, or both, and no title", () => {
+    expect(assignment.safeParse({ summary: "My answer" }).success).toBe(true);
+    expect(assignment.safeParse({ repoUrl: "https://docs.google.com/x" }).success).toBe(true);
+    expect(assignment.safeParse({}).success).toBe(false);
+    expect(assignment.safeParse({ repoUrl: "nope" }).success).toBe(false);
   });
   it("treats an empty optional link as not given", () => {
-    expect(submissionSchema.parse({ ...ok, liveUrl: "" }).liveUrl).toBeUndefined();
+    expect(project.parse({ ...ok, liveUrl: "" }).liveUrl).toBeUndefined();
   });
 });
 
@@ -43,5 +54,13 @@ describe("certificate codes", () => {
     const codes = new Set(Array.from({ length: 200 }, () => certificateCode("EC5C")));
     expect(codes.size).toBe(200);
     for (const c of codes) expect(c).toMatch(/^EC5C-[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}$/);
+  });
+});
+
+describe("task rules", () => {
+  it("assignments are always individual and never final; projects default to team", () => {
+    expect(taskSchema.parse({ kind: "assignment", title: "Essay one", mode: "team", isFinal: true })).toMatchObject({ mode: "individual", isFinal: false });
+    expect(taskSchema.parse({ kind: "project", title: "Hackathon app" })).toMatchObject({ mode: "team", isFinal: false, published: false });
+    expect(taskSchema.parse({ kind: "project", title: "Capstone", isFinal: true, mode: "individual" })).toMatchObject({ mode: "individual", isFinal: true });
   });
 });

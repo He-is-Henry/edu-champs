@@ -8,13 +8,50 @@ const link = z
   .refine((v) => /^https?:\/\//i.test(v) && URL.canParse(v), "Must be a full link starting with http:// or https://");
 const optionalLink = link.optional().or(z.literal("").transform(() => undefined));
 
-export const submissionSchema = z.object({
-  title: z.string().trim().min(3).max(100),
-  summary: z.string().trim().min(10).max(1000),
-  repoUrl: link,
+const base = z.object({
+  title: z.string().trim().max(100).optional(),
+  summary: z.string().trim().max(2000).optional(),
+  repoUrl: optionalLink,
   liveUrl: optionalLink,
   videoUrl: optionalLink,
   slidesUrl: optionalLink,
+});
+
+/**
+ * What a student must hand in depends on the task: a project needs a title, a description of what it does and a
+ * code link; an assignment needs an answer, a link, or both.
+ */
+export const submissionFields = (kind: "project" | "assignment") =>
+  base.superRefine((v, ctx) => {
+    if (kind === "project") {
+      if (!v.title || v.title.length < 3) ctx.addIssue({ code: "custom", path: ["title"], message: "Give the project a title (3+ characters)" });
+      if (!v.summary || v.summary.length < 10) ctx.addIssue({ code: "custom", path: ["summary"], message: "Describe what it does (10+ characters)" });
+      if (!v.repoUrl) ctx.addIssue({ code: "custom", path: ["repoUrl"], message: "Add a link to your code" });
+    } else if (!v.summary && !v.repoUrl) {
+      ctx.addIssue({ code: "custom", path: ["summary"], message: "Write your answer or add a link" });
+    }
+  });
+
+export const taskSchema = z
+  .object({
+    kind: z.enum(["project", "assignment"]),
+    title: z.string().trim().min(3).max(120),
+    description: z.string().trim().max(3000).optional(),
+    isFinal: z.boolean().default(false),
+    mode: z.enum(["team", "individual"]).optional(),
+    dueAt: z.coerce.date().nullable().optional(),
+    published: z.boolean().default(false),
+  })
+  .transform((t) => ({ ...t, mode: t.kind === "assignment" ? ("individual" as const) : (t.mode ?? ("team" as const)), isFinal: t.kind === "project" && t.isFinal }));
+
+/** For edits: any field may be left out. */
+export const taskUpdateSchema = z.object({
+  title: z.string().trim().min(3).max(120).optional(),
+  description: z.string().trim().max(3000).optional(),
+  isFinal: z.boolean().optional(),
+  mode: z.enum(["team", "individual"]).optional(),
+  dueAt: z.coerce.date().nullable().optional(),
+  published: z.boolean().optional(),
 });
 
 export const reviewSchema = z.object({
@@ -25,7 +62,6 @@ export const reviewSchema = z.object({
 
 export const projectSettingsSchema = z.object({
   gradesReleased: z.boolean().optional(),
-  submissionsCloseAt: z.coerce.date().nullable().optional(),
 });
 
 /** A score per part, within that part's maximum. `null` clears it. */

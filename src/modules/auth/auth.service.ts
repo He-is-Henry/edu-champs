@@ -68,7 +68,19 @@ async function openSession(user: UserDoc, req: Request) {
     lastUsedAt: new Date(),
     expiresAt: new Date(Date.now() + env.REFRESH_TOKEN_DAYS * DAY_MS),
   });
+  await enforceSessionLimit(user, session.id as string, req);
   return { session, refreshToken: token };
+}
+
+/** Keeps a person to MAX_SESSIONS_PER_USER devices by signing out the ones used longest ago. */
+async function enforceSessionLimit(user: UserDoc, keepId: string, req: Request) {
+  const live = await AuthSession.find({ user: user._id, revokedAt: null, expiresAt: { $gt: new Date() } }, "_id lastUsedAt").sort({ lastUsedAt: 1, _id: 1 });
+  const excess = live.length - env.MAX_SESSIONS_PER_USER;
+  if (excess <= 0) return;
+  const oldest = live.filter((s) => s.id !== keepId).slice(0, excess);
+  const reason = `Signed out automatically: the limit is ${env.MAX_SESSIONS_PER_USER} devices`;
+  await AuthSession.updateMany({ _id: { $in: oldest.map((s) => s._id) } }, { revokedAt: new Date(), revokedReason: "session_limit" });
+  for (const s of oldest) await logEvent(req, { type: "session_revoked", user: user._id, session: s._id, reason });
 }
 
 const accessTokenFor = (user: UserDoc, sessionId: string) =>

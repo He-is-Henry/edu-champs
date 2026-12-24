@@ -1,3 +1,5 @@
+import { adminBlogRouter } from "../blog/blog.routes";
+import { adminNotificationsRouter } from "../notifications/notifications.routes";
 import bcrypt from "bcryptjs";
 import { Router } from "express";
 import { z } from "zod";
@@ -25,6 +27,8 @@ adminRouter.use(authenticate, requireAdmin);
 adminRouter.use(adminApplicationsRouter);
 adminRouter.use(adminQuizzesRouter);
 adminRouter.use(adminProjectsRouter);
+adminRouter.use(adminNotificationsRouter);
+adminRouter.use(adminBlogRouter);
 
 const optionalDate = z.coerce.date().optional();
 const url = z.url().optional().or(z.literal("").transform(() => undefined));

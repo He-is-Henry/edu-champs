@@ -8,6 +8,8 @@
     "dev": "tsx watch server.ts",
     "start": "tsx server.ts",
     "seed": "tsx scripts/seed.ts",
+    "vapid": "tsx scripts/vapid.ts",
+    "migrate:tasks": "tsx scripts/migrate-tasks.ts",
     "backfill:ids": "tsx scripts/backfill-student-ids.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
@@ -30,6 +32,7 @@
     "tsx": "^4.23.16",
     "typescript": "^7.1.2",
     "ua-parser-js": "^2.0.11",
+    "web-push": "^4.0.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -40,6 +43,7 @@
     "@types/geoip-lite": "^1.4.4",
     "@types/jsonwebtoken": "^9.0.10",
     "@types/supertest": "^7.2.1",
+    "@types/web-push": "^3.6.4",
     "mongodb-memory-server": "^12.1.0",
     "supertest": "^7.3.2",
     "vitest": "^5.1.2"

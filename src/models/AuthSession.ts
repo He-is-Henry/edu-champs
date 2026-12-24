@@ -24,4 +24,8 @@ const authSessionSchema = new Schema(
   { timestamps: true },
 );
 
+// Dead sessions are useless, so they are cleaned up 30 days after they expire or are revoked
+authSessionSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 30 * 24 * 3600 });
+authSessionSchema.index({ revokedAt: 1 }, { expireAfterSeconds: 30 * 24 * 3600 });
+
 export const AuthSession = model("AuthSession", authSessionSchema);

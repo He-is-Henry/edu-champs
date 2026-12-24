@@ -10,6 +10,17 @@ const userSchema = new Schema(
     country: { type: String, trim: true },
     // IANA zone such as "Africa/Lagos". Detected by the browser, and the user can change it.
     timezone: { type: String, trim: true },
+    // What this person wants to hear about. Everything is on until they switch it off.
+    notifyPrefs: {
+      sessions: { type: Boolean, default: true },
+      quizzes: { type: Boolean, default: true },
+      tasks: { type: Boolean, default: true },
+      projects: { type: Boolean, default: true },
+      grades: { type: Boolean, default: true },
+      certificates: { type: Boolean, default: true },
+      applications: { type: Boolean, default: true },
+      announcements: { type: Boolean, default: true },
+    },
     status: { type: String, enum: ["active", "suspended"], default: "active" },
     // Kept so a change can be reviewed, and reverted once email sending exists
     previousEmail: String,

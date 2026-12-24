@@ -61,8 +61,9 @@ Authenticated routes need `Authorization: Bearer <accessToken>`. Browsers must s
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/:id/submission` | My team's project (or mine if I have no team) → `{ submission, owner, teamName, closesAt, canEdit, lockedReason }` |
-| PUT | `/:id/submission` | `{ title, summary (10–1000), repoUrl, liveUrl?, videoUrl?, slidesUrl? }` (full http/https links). Any teammate can save. `403 SUBMISSION_LOCKED` after the deadline or once approved. Editing after "changes requested" returns it to pending |
+| GET | `/:id/tasks` | Published tasks: `{ items[] }` with `kind` (`project`/`assignment`), `isFinal`, `mode` (`team`/`individual`), `dueAt`, `submitted`, `reviewStatus` |
+| GET | `/:id/tasks/:tid/submission` | `{ submission, owner, teamName, dueAt, canEdit, lockedReason }`. Team tasks belong to the team (or me, with no team); individual tasks and all assignments belong to me |
+| PUT | `/:id/tasks/:tid/submission` | Project: `{ title (3+), summary (10–1000), repoUrl, liveUrl?, videoUrl?, slidesUrl? }`. Assignment: an `answer` or a `link`. `403 SUBMISSION_LOCKED` after the deadline or once approved. Editing after "changes requested" returns it to pending |
 | GET | `/:id/grades` | `{ released: false }` until an admin releases; then `{ released, max, scores (incl. quizzes), total, complete, comment }` |
 | GET | `/:id/certificate` | `{ certificate }` (null if none, or revoked) |
 
@@ -144,9 +145,11 @@ Issued the moment someone joins a cohort by any route (accepted application, dir
 ### Projects, grades and certificates (admin)
 | Method | Path | Notes |
 |---|---|---|
-| PUT | `/cohorts/:id/project-settings` | `{ gradesReleased?, submissionsCloseAt? (null clears) }` |
-| GET | `/cohorts/:id/submissions` | `{ items[] (with teamName, members), missing[] }`: teams and team-less members who haven't submitted |
-| PATCH | `/submissions/:sid` | `{ reviewStatus?: pending\|approved\|changes_requested, feedback?, featured? }`. `409 NOT_APPROVED` when featuring unapproved work; un-approving un-features |
+| PUT | `/cohorts/:id/project-settings` | `{ gradesReleased? }` |
+| GET / POST | `/cohorts/:id/tasks` | List / create `{ title, description?, kind: project\|assignment, isFinal? (projects only), mode: team\|individual (assignments are always individual), dueAt?, published? }`. A cohort can have any number of tasks, including several final projects. First publish notifies members |
+| GET / PATCH / DELETE | `/tasks/:tid` | `409 TASK_HAS_SUBMISSIONS` blocks delete |
+| GET | `/tasks/:tid/submissions` | `{ task, items[], missing[] }` |
+| PATCH | `/submissions/:sid` | `{ reviewStatus?: pending\|approved\|changes_requested, feedback?, featured? }`. `409 NOT_APPROVED` when featuring unapproved work, `409 NOT_A_PROJECT` for assignments; un-approving un-features |
 | GET | `/cohorts/:id/grades` | `{ max, gradesReleased, items[] }` per active member: `scores` (research, collaboration, functionality, ui, presentation), `quizzes` (computed), `total`, `complete`, `comment`, `certificate` |
 | PUT | `/cohorts/:id/grades` | `{ records: [{ userId, scores?, comment? }] }`. Each score 0..its max; `null` clears one part, a missing part is untouched. `400 NOT_A_MEMBER` |
 | PUT | `/cohorts/:id/teams/:teamId/grades` | `{ scores }` applied to every active team member |
@@ -166,6 +169,39 @@ Marks: research 10, quizzes 10, collaboration 15, functionality 30, UI 15, prese
 | DELETE | `/users/:id/sessions/:sid` | Sign out one device |
 | POST | `/users/:id/reset-password` | → `{ tempPassword }`. Revokes all sessions, forces a change on next login |
 
+## Notifications, agenda, blog, jobs
+
+**Notifications: `/api/notifications` (login)**
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/` | `?limit=` → `{ items[], unread }` (kept 90 days) |
+| POST | `/read` | `{ ids? }`, none = all |
+| GET | `/config` | `{ pushSupported, publicKey }` (push is off until VAPID keys are set) |
+| POST | `/push/subscribe` | The browser's subscription JSON. One per device; re-subscribing on a shared device moves it to the current user |
+| POST | `/push/unsubscribe` | `{ endpoint }` |
+| GET / PUT | `/prefs` | Per-category switches: `sessions`, `quizzes`, `tasks`, `projects`, `grades`, `certificates`, `applications`, `announcements` |
+| POST | `/test` | Sends yourself a test (ignores prefs) |
+
+Admin: `POST /api/admin/cohorts/:id/announce` `{ title, body }` → `{ sent, members }`. It lands in every active member's inbox and as a push.
+
+Automatic: session reminders 15 min before start; task reminders 24 h before the deadline (only to people who haven't submitted). They run in-process every minute. On a host that sleeps (Render free), set `CRON_SECRET` and ping `POST /api/jobs/reminders` with header `x-cron-secret` every 5 minutes. Quiz-closing reminders are not built.
+
+**Agenda: `GET /api/agenda`** (login): `{ items[], undated[] }` for the next 60 days across my cohorts: sessions, quizzes, projects, final projects, assignments. Each has `type`, `title`, `at`, `label`, `done`, `cohort`, `url`. Drafts and past deadlines are left out.
+
+**Blog**
+- Public: `GET /api/public/cohorts/:slug/posts`, `GET /api/public/cohorts/:slug/posts/:postSlug` (published only).
+- Admin: `GET / POST /api/admin/cohorts/:id/posts`, `GET / PATCH / DELETE /api/admin/posts/:pid`. Body is markdown. The slug is fixed once published.
+
+## Limits and retention
+- Devices: `MAX_SESSIONS_PER_USER` (default 5). A new login beyond that signs out the least recently used device (`session_revoked`, reason `session_limit`).
+- Login history: deleted automatically after `LOGIN_EVENT_RETENTION_DAYS` (default 180) by a TTL index. Expired or revoked device sessions are cleaned 30 days later. Changing the retention later needs a `collMod` on the index.
+- IP and location: set `TRUST_PROXY` (1 on Render with the browser calling the API directly; 2 through a Vercel rewrite). With 0 every login shows a private address; a warning is logged in production.
+
+## New env vars and scripts
+`VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` (`npm run vapid` prints keys), `CRON_SECRET`, `MAX_SESSIONS_PER_USER`, `LOGIN_EVENT_RETENTION_DAYS`.
+`npm run migrate:tasks`: turns old single-project submissions into a published "Final project" task per cohort. **Run it on the live database before starting the new server.**
+
 ## Login event types
 
-`signup`, `login`, `login_failed` (reason: `bad_password`, `unknown_email`, `account_suspended`), `logout`, `session_revoked`, `password_changed`, `password_reset`, `account_suspended`, `email_changed` (reason `old -> new`). Each event stores `ip`, `userAgent`, `device { browser, os, type }`, `location { country, region, city, label }`, and `actor` when an admin caused it.
+`signup`, `login`, `login_failed` (reason: `bad_password`, `unknown_email`, `account_suspended`), `logout`, `session_revoked`, `password_changed`, `password_reset`, `account_suspended`, `email_changed` (reason `old -> new`), `session_revoked` also with reason `session_limit`. Each event stores `ip`, `userAgent`, `device { browser, os, type }`, `location { country, region, city, label }`, and `actor` when an admin caused it.
