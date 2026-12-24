@@ -8,6 +8,8 @@ const pushSubscriptionSchema = new Schema(
     endpoint: { type: String, required: true, unique: true },
     p256dh: { type: String, required: true },
     auth: { type: String, required: true },
+    // The login this device is attached to. Once that login ends, pushes stop (and the row is cleaned up).
+    session: { type: Schema.Types.ObjectId, ref: "AuthSession", index: true },
     userAgent: String,
   },
   { timestamps: true },

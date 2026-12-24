@@ -8,7 +8,7 @@ import { QuizAttempt } from "../../src/models/QuizAttempt";
 import { PushSubscription } from "../../src/models/PushSubscription";
 import { User } from "../../src/models/User";
 import { notify, setPushSender, type PushTarget } from "../../src/utils/notify";
-import { adminLogin, app, enroll, makeCohort, studentLogin, useTestDb } from "./helpers";
+import { adminLogin, app, enroll, loginAs, makeCohort, studentLogin, useTestDb } from "./helpers";
 
 useTestDb();
 afterEach(() => setPushSender(null));
@@ -101,6 +101,29 @@ describe("delivery rules", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0].payload).toMatchObject({ title: "Grades out", url: "/cohorts/1" });
     expect(await PushSubscription.countDocuments()).toBe(1);
+  });
+
+  it("a device stops getting pushes when its login ends, and gets them again after logging back in", async () => {
+    const { a } = await setup();
+    const sent: string[] = [];
+    setPushSender(async (target) => {
+      sent.push(target.endpoint);
+    });
+    const sub = { endpoint: "https://push.example.com/shared-laptop", keys: { p256dh: "k", auth: "a" } };
+    await request(app).post("/api/notifications/push/subscribe").set(a.auth).send(sub).expect(201);
+    await notify([a.user.id], { category: "grades", title: "One" });
+    expect(sent).toHaveLength(1);
+
+    await request(app).post("/api/auth/logout").set("Cookie", a.cookie).expect(200);
+    await notify([a.user.id], { category: "grades", title: "Two" });
+    expect(sent).toHaveLength(1); // nothing reaches the logged-out device
+    expect(await PushSubscription.countDocuments()).toBe(0);
+    expect((await inbox(await loginAs(a.user.email))).body.unread).toBe(2); // the inbox still has both
+
+    const again = await loginAs(a.user.email);
+    await request(app).post("/api/notifications/push/subscribe").set(again.auth).send(sub).expect(201);
+    await notify([a.user.id], { category: "grades", title: "Three" });
+    expect(sent).toHaveLength(2);
   });
 
   it("a push failure never breaks the notification itself", async () => {

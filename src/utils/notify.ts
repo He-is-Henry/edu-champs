@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sendNotification, setVapidDetails } from "web-push";
 import { env } from "../config/env";
+import { AuthSession } from "../models/AuthSession";
 import { Enrollment, INACTIVE_ENROLLMENT } from "../models/Enrollment";
 import { Notification, type NotifyCategory } from "../models/Notification";
 import { PushSubscription } from "../models/PushSubscription";
@@ -44,7 +45,16 @@ export function setPushSender(fn: PushSender | null) {
 
 async function pushTo(userIds: string[], n: Required<Pick<NotifyInput, "title" | "body" | "url" | "category">>) {
   if (!userIds.length) return;
-  const subs = await PushSubscription.find({ user: { $in: userIds } });
+  const all = await PushSubscription.find({ user: { $in: userIds } });
+  // A device only receives pushes while the login it was set up under is still alive. Logging out (or being signed
+  // out by the device limit, a password change, an admin) ends it, so a shared computer never keeps showing someone's notifications.
+  const sessionIds = all.map((s) => s.session).filter(Boolean);
+  const live = new Set(
+    (await AuthSession.find({ _id: { $in: sessionIds }, revokedAt: null, expiresAt: { $gt: new Date() } }, "_id")).map((s) => String(s._id)),
+  );
+  const subs = all.filter((s) => !s.session || live.has(String(s.session))); // rows from before this existed re-attach on the next visit
+  const dead = all.filter((s) => s.session && !live.has(String(s.session)));
+  if (dead.length) await PushSubscription.deleteMany({ _id: { $in: dead.map((s) => s._id) } });
   const payload = JSON.stringify({ title: n.title, body: n.body, url: n.url, tag: n.category });
   await Promise.allSettled(
     subs.map(async (s) => {

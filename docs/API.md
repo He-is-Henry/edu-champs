@@ -178,7 +178,7 @@ Marks: research 10, quizzes 10, collaboration 15, functionality 30, UI 15, prese
 | GET | `/` | `?limit=` → `{ items[], unread }` (kept 90 days) |
 | POST | `/read` | `{ ids? }`, none = all |
 | GET | `/config` | `{ pushSupported, publicKey }` (push is off until VAPID keys are set) |
-| POST | `/push/subscribe` | The browser's subscription JSON. One per device; re-subscribing on a shared device moves it to the current user |
+| POST | `/push/subscribe` | The browser's subscription JSON. One per device, attached to the login that made it: pushes stop when that login ends (logout, device limit, password change, admin sign-out). Re-subscribing on a shared device moves it to the current user |
 | POST | `/push/unsubscribe` | `{ endpoint }` |
 | GET / PUT | `/prefs` | Per-category switches: `sessions`, `quizzes`, `tasks`, `projects`, `grades`, `certificates`, `applications`, `announcements`, `quizClosing`, `schedule`, `newApplications` (admins only) |
 | POST | `/test` | Sends yourself a test (ignores prefs) |

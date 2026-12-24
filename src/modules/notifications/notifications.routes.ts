@@ -60,7 +60,7 @@ notificationsRouter.post("/push/subscribe", async (req, res) => {
   // The same browser may have belonged to someone else (shared computer), so the endpoint moves to whoever is logged in now
   await PushSubscription.findOneAndUpdate(
     { endpoint: body.endpoint },
-    { user: req.auth!.userId, p256dh: body.keys.p256dh, auth: body.keys.auth, userAgent: req.get("user-agent") },
+    { user: req.auth!.userId, session: req.auth!.sessionId, p256dh: body.keys.p256dh, auth: body.keys.auth, userAgent: req.get("user-agent") },
     { upsert: true },
   );
   res.status(201).json({ ok: true });
