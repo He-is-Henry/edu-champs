@@ -16,6 +16,7 @@ import { User } from "../../models/User";
 import { badRequest, conflict, notFound } from "../../utils/httpError";
 import { escapeRegex, oid, pageSchema, slugify } from "../../utils/misc";
 import { createEnrollment } from "../../utils/enroll";
+import { cohortMemberIds, notify } from "../../utils/notify";
 import { generateInviteCode, generateTempPassword } from "../../utils/tokens";
 import { adminProjectsRouter } from "../projects/projects.admin.routes";
 import { adminQuizzesRouter } from "../quizzes/quizzes.admin.routes";
@@ -246,6 +247,13 @@ adminRouter.post("/cohorts/:id/sessions", async (req, res) => {
   const id = oid(req.params.id, "Cohort");
   if (!(await Cohort.exists({ _id: id }))) throw notFound("Cohort not found");
   const session = await ClassSession.create({ ...classSessionSchema.parse(req.body), cohort: id });
+  await notify(await cohortMemberIds(id), {
+    category: "schedule",
+    title: `New session: ${session.title}`,
+    body: "It's on your cohort page, with the time in your own timezone.",
+    url: `/cohorts/${id}`,
+    dedupeKey: `session-new:${session.id}`,
+  });
   res.status(201).json(session);
 });
 
@@ -254,8 +262,19 @@ adminRouter.patch("/class-sessions/:sid", async (req, res) => {
   const existing = await ClassSession.findById(id);
   if (!existing) throw notFound("Session not found");
   const merged = classSessionSchema.parse({ ...existing.toJSON(), ...req.body });
+  const moved = merged.startsAt.getTime() !== existing.startsAt.getTime();
   existing.set(merged);
+  if (moved) existing.reminderSentAt = undefined; // the "starting soon" reminder is owed again for the new time
   await existing.save();
+  if (moved) {
+    await notify(await cohortMemberIds(existing.cohort), {
+      category: "schedule",
+      title: `Session moved: ${existing.title}`,
+      body: "The time has changed. Check your cohort page.",
+      url: `/cohorts/${existing.cohort}`,
+      dedupeKey: `session-moved:${existing.id}:${existing.startsAt.getTime()}`,
+    });
+  }
   res.json(existing);
 });
 

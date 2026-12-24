@@ -1,7 +1,9 @@
 import "./jsonPlugin";
 import { Schema, model } from "mongoose";
 
-export const NOTIFY_CATEGORIES = ["sessions", "quizzes", "tasks", "projects", "grades", "certificates", "applications", "announcements"] as const;
+export const NOTIFY_CATEGORIES = ["sessions", "quizzes", "tasks", "projects", "grades", "certificates", "applications", "announcements", "quizClosing", "schedule", "newApplications"] as const;
+/** Only offered to admins */
+export const ADMIN_CATEGORIES: readonly NotifyCategory[] = ["newApplications"];
 export type NotifyCategory = (typeof NOTIFY_CATEGORIES)[number];
 
 /** The in-app inbox. A push is just a nudge to open one of these. */

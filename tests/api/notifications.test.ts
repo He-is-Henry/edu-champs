@@ -1,8 +1,10 @@
 import request from "supertest";
 import { afterEach, describe, expect, it } from "vitest";
-import { runSessionReminders } from "../../src/jobs/reminders";
+import { runQuizReminders, runSessionReminders } from "../../src/jobs/reminders";
 import { ClassSession } from "../../src/models/ClassSession";
 import { Notification } from "../../src/models/Notification";
+import { Quiz } from "../../src/models/Quiz";
+import { QuizAttempt } from "../../src/models/QuizAttempt";
 import { PushSubscription } from "../../src/models/PushSubscription";
 import { User } from "../../src/models/User";
 import { notify, setPushSender, type PushTarget } from "../../src/utils/notify";
@@ -182,6 +184,114 @@ describe("what triggers a notification", () => {
     expect(res.body).toEqual({ sent: 1, members: 2 });
     expect((await inbox(a)).body.items[0].title).toBe("Class moved");
     expect((await request(app).post(`/api/admin/cohorts/${cohort.id}/announce`).set(a.auth).send({ title: "Nope" })).status).toBe(403);
+  });
+});
+
+describe("admin and schedule notifications", () => {
+  it("a new application tells every admin, and nobody else", async () => {
+    const cohort = await makeCohort("Open", { applications: { open: true } });
+    const admin = await adminLogin();
+    const s = await studentLogin({ name: "Ada" });
+    await request(app)
+      .post(`/api/public/cohorts/${cohort.slug}/apply`)
+      .set(s.auth)
+      .send({ level: "beginner", motivation: "I want to take part and learn with a team over the holidays." })
+      .expect(201);
+    const n = (await inbox(admin)).body.items[0];
+    expect(n).toMatchObject({ category: "newApplications", title: "New application: Ada" });
+    expect(n.url).toBe(`/admin/cohorts/${cohort.id}`);
+    expect((await inbox(s)).body.unread).toBe(0);
+  });
+
+  it("admins can switch new-application alerts off", async () => {
+    const cohort = await makeCohort("Open", { applications: { open: true } });
+    const admin = await adminLogin();
+    await request(app).put("/api/notifications/prefs").set(admin.auth).send({ newApplications: false }).expect(200);
+    const s = await studentLogin({ name: "Ada" });
+    await request(app).post(`/api/public/cohorts/${cohort.slug}/apply`).set(s.auth).send({ level: "beginner", motivation: "I want to take part and learn with a team over the holidays." }).expect(201);
+    expect((await inbox(admin)).body.unread).toBe(0);
+  });
+
+  it("a new session, and a moved one, are announced to the cohort", async () => {
+    const { cohort, admin, a } = await setup();
+    const start = new Date(Date.now() + 3 * 86_400_000);
+    const end = new Date(start.getTime() + 3_600_000);
+    const created = await request(app)
+      .post(`/api/admin/cohorts/${cohort.id}/sessions`)
+      .set(admin.auth)
+      .send({ title: "Sprint review", kind: "live", startsAt: start.toISOString(), endsAt: end.toISOString() })
+      .expect(201);
+    expect((await inbox(a)).body.items[0]).toMatchObject({ category: "schedule", title: "New session: Sprint review" });
+
+    const later = new Date(start.getTime() + 86_400_000);
+    await request(app)
+      .patch(`/api/admin/class-sessions/${created.body.id}`)
+      .set(admin.auth)
+      .send({ startsAt: later.toISOString(), endsAt: new Date(later.getTime() + 3_600_000).toISOString() })
+      .expect(200);
+    expect((await inbox(a)).body.items[0].title).toBe("Session moved: Sprint review");
+
+    // Changing only the title is not a move
+    await request(app).patch(`/api/admin/class-sessions/${created.body.id}`).set(admin.auth).send({ notes: "Bring questions" }).expect(200);
+    expect((await inbox(a)).body.unread).toBe(2);
+  });
+
+  it("moving a session re-arms its starting-soon reminder", async () => {
+    const { cohort, admin } = await setup();
+    const s = await ClassSession.create({ cohort: cohort.id, title: "Live", startsAt: new Date(Date.now() + 10 * 60_000), endsAt: new Date(Date.now() + 70 * 60_000) });
+    await runSessionReminders();
+    expect((await ClassSession.findById(s.id))!.reminderSentAt).toBeTruthy();
+    const later = new Date(Date.now() + 5 * 3_600_000);
+    await request(app)
+      .patch(`/api/admin/class-sessions/${s.id}`)
+      .set(admin.auth)
+      .send({ startsAt: later.toISOString(), endsAt: new Date(later.getTime() + 3_600_000).toISOString() })
+      .expect(200);
+    expect((await ClassSession.findById(s.id))!.reminderSentAt).toBeFalsy();
+  });
+});
+
+describe("quiz closing reminders", () => {
+  const quiz = (cohort: string, hours: number, extra = {}) =>
+    Quiz.create({
+      cohort,
+      title: "Week 1 quiz",
+      published: true,
+      closesAt: new Date(Date.now() + hours * 3_600_000),
+      questions: [{ id: "q1", question: "Pick the first one", options: ["a", "b"], answerIndex: 0 }],
+      ...extra,
+    });
+
+  it("goes to people who haven't taken it, once, only when it closes within a day", async () => {
+    const { cohort, a, b } = await setup();
+    const q = await quiz(cohort.id, 5);
+    await quiz(cohort.id, 72);
+    await quiz(cohort.id, 5, { published: false });
+    await QuizAttempt.create({ quiz: q.id, user: a.user.id, attemptNo: 1, status: "submitted", submittedAt: new Date(), score: 1, total: 1 });
+
+    expect(await runQuizReminders()).toMatchObject({ quizzes: 1, notified: 1 });
+    expect(await runQuizReminders()).toMatchObject({ quizzes: 0, notified: 0 });
+    expect((await inbox(a)).body.unread).toBe(0);
+    expect((await inbox(b)).body.items[0]).toMatchObject({ category: "quizClosing", title: "Week 1 quiz closes in 5 hours" });
+  });
+
+  it("a changed closing time earns a new reminder", async () => {
+    const { cohort, admin, b } = await setup();
+    const q = await quiz(cohort.id, 5);
+    await runQuizReminders();
+    const later = new Date(Date.now() + 10 * 3_600_000).toISOString();
+    await request(app).patch(`/api/admin/quizzes/${q.id}`).set(admin.auth).send({ closesAt: later }).expect(200);
+    expect(await runQuizReminders()).toMatchObject({ quizzes: 1, notified: 2 }); // Ada and Bola both still haven't taken it
+    expect((await inbox(b)).body.unread).toBe(2);
+  });
+
+  it("respects the quiz-closing switch", async () => {
+    const { cohort, a, b } = await setup();
+    await request(app).put("/api/notifications/prefs").set(b.auth).send({ quizClosing: false });
+    await quiz(cohort.id, 5);
+    expect(await runQuizReminders()).toMatchObject({ notified: 1 });
+    expect((await inbox(a)).body.unread).toBe(1);
+    expect((await inbox(b)).body.unread).toBe(0);
   });
 });
 

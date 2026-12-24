@@ -30,6 +30,9 @@ const quizSchema = new Schema(
     // When students may see the correct answers: right after submitting, once the quiz closes, or never
     showAnswers: { type: String, enum: ANSWER_VISIBILITY, default: "after_submit" },
 
+    // Set once the "closing soon" reminder has gone out; cleared when the closing time changes
+    reminderSentAt: Date,
+
     createdBy: { type: Schema.Types.ObjectId, ref: "User" },
   },
   { timestamps: true },

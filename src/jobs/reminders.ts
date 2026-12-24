@@ -1,4 +1,6 @@
 import { ClassSession } from "../models/ClassSession";
+import { Quiz } from "../models/Quiz";
+import { QuizAttempt } from "../models/QuizAttempt";
 import { Submission } from "../models/Submission";
 import { Task } from "../models/Task";
 import { membersWithOwnerKey } from "../utils/owners";
@@ -59,14 +61,60 @@ export async function runTaskReminders(now = new Date()) {
   return { tasks: due.length, notified: sent };
 }
 
+/**
+ * Remind people who haven't taken a quiz yet, once, when it closes within 24 hours.
+ * Anyone with a submitted attempt is left alone.
+ */
+export async function runQuizReminders(now = new Date()) {
+  const soon = new Date(now.getTime() + DEADLINE_LEAD_HOURS * 3_600_000);
+  const due = await Quiz.find({ published: true, closesAt: { $gt: now, $lte: soon }, reminderSentAt: null });
+  let sent = 0;
+  for (const q of due) {
+    const claimed = await Quiz.findOneAndUpdate({ _id: q._id, reminderSentAt: null }, { reminderSentAt: now });
+    if (!claimed) continue;
+    const taken = new Set((await QuizAttempt.find({ quiz: q._id, status: "submitted" }, "user")).map((a) => String(a.user)));
+    const waiting = (await cohortMemberIds(q.cohort)).filter((id) => !taken.has(id));
+    const hours = Math.max(1, Math.round((q.closesAt!.getTime() - now.getTime()) / 3_600_000));
+    sent += await notify(waiting, {
+      category: "quizClosing",
+      title: `${q.title} closes in ${hours} hour${hours === 1 ? "" : "s"}`,
+      body: "You haven't taken it yet. Open the cohort page to start.",
+      url: `/cohorts/${q.cohort}`,
+      dedupeKey: `quiz-closing:${q.id}:${q.closesAt!.getTime()}`,
+    });
+  }
+  return { quizzes: due.length, notified: sent };
+}
+
 /** Everything the scheduler does, in one call (the outside-scheduler endpoint uses this too). */
 export async function runAllJobs(now = new Date()) {
-  return { sessions: await runSessionReminders(now), tasks: await runTaskReminders(now) };
+  return { sessions: await runSessionReminders(now), tasks: await runTaskReminders(now), quizzes: await runQuizReminders(now) };
 }
+
+/** What the health check reports about the reminder loop. */
+export const jobStatus: { started: boolean; lastRunAt: Date | null; lastError: string | null } = {
+  started: false,
+  lastRunAt: null,
+  lastError: null,
+};
+/** The loop ticks every minute; this long without a tick means it has stopped. */
+export const JOB_STALE_MS = 3 * 60_000;
+export const jobsHealthy = (now = Date.now()) =>
+  !jobStatus.started || (!!jobStatus.lastRunAt && now - jobStatus.lastRunAt.getTime() < JOB_STALE_MS);
 
 /** Runs the reminder check every minute inside the server process. */
 export function startJobs() {
-  const tick = () => runAllJobs().catch((err) => console.error("reminder job failed", err));
+  jobStatus.started = true;
+  const tick = () =>
+    runAllJobs()
+      .then(() => {
+        jobStatus.lastRunAt = new Date();
+        jobStatus.lastError = null;
+      })
+      .catch((err) => {
+        jobStatus.lastError = String(err?.message ?? err);
+        console.error("reminder job failed", err);
+      });
   void tick();
   setInterval(tick, 60_000).unref();
 }

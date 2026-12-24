@@ -39,6 +39,7 @@ function settingsUpdate(body: ReturnType<typeof updateQuizSchema.parse>) {
     else if (body[k] !== undefined) set[k] = body[k];
   }
   if (body.questions) set.questions = toStoredQuestions(body.questions);
+  if (body.closesAt !== undefined) unset.reminderSentAt = 1; // a new closing time deserves a new reminder
   return { ...(Object.keys(set).length ? { $set: set } : {}), ...(Object.keys(unset).length ? { $unset: unset } : {}) };
 }
 

@@ -180,18 +180,20 @@ Marks: research 10, quizzes 10, collaboration 15, functionality 30, UI 15, prese
 | GET | `/config` | `{ pushSupported, publicKey }` (push is off until VAPID keys are set) |
 | POST | `/push/subscribe` | The browser's subscription JSON. One per device; re-subscribing on a shared device moves it to the current user |
 | POST | `/push/unsubscribe` | `{ endpoint }` |
-| GET / PUT | `/prefs` | Per-category switches: `sessions`, `quizzes`, `tasks`, `projects`, `grades`, `certificates`, `applications`, `announcements` |
+| GET / PUT | `/prefs` | Per-category switches: `sessions`, `quizzes`, `tasks`, `projects`, `grades`, `certificates`, `applications`, `announcements`, `quizClosing`, `schedule`, `newApplications` (admins only) |
 | POST | `/test` | Sends yourself a test (ignores prefs) |
 
 Admin: `POST /api/admin/cohorts/:id/announce` `{ title, body }` → `{ sent, members }`. It lands in every active member's inbox and as a push.
 
-Automatic: session reminders 15 min before start; task reminders 24 h before the deadline (only to people who haven't submitted). They run in-process every minute. On a host that sleeps (Render free), set `CRON_SECRET` and ping `POST /api/jobs/reminders` with header `x-cron-secret` every 5 minutes. Quiz-closing reminders are not built.
+Automatic: session reminders 15 min before start; task reminders and quiz-closing reminders 24 h before the deadline (only to people who haven't handed in / taken it). Changing a session time, task deadline or quiz closing time re-arms its reminder. Admins get `newApplications` when someone applies; members get `schedule` when a session is added or moved. They run in-process every minute. On a host that sleeps (Render free), set `CRON_SECRET` and ping `POST /api/jobs/reminders` with header `x-cron-secret` every 5 minutes. 
 
 **Agenda: `GET /api/agenda`** (login): `{ items[], undated[] }` for the next 60 days across my cohorts: sessions, quizzes, projects, final projects, assignments. Each has `type`, `title`, `at`, `label`, `done`, `cohort`, `url`. Drafts and past deadlines are left out.
 
 **Blog**
 - Public: `GET /api/public/cohorts/:slug/posts`, `GET /api/public/cohorts/:slug/posts/:postSlug` (published only).
 - Admin: `GET / POST /api/admin/cohorts/:id/posts`, `GET / PATCH / DELETE /api/admin/posts/:pid`. Body is markdown. The slug is fixed once published.
+
+**Health: `GET /api/health`** (no login): `{ ok, db, reminders: { running, lastRunAt, lastError } }`. Answers **503** when the database is disconnected or the reminder loop hasn't ticked for 3 minutes. Point an uptime monitor (UptimeRobot, every 5 min, email alerts) here: it keeps a sleeping host awake and tells you if reminders stop.
 
 ## Limits and retention
 - Devices: `MAX_SESSIONS_PER_USER` (default 5). A new login beyond that signs out the least recently used device (`session_revoked`, reason `session_limit`).

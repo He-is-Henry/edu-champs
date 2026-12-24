@@ -20,6 +20,9 @@ const userSchema = new Schema(
       certificates: { type: Boolean, default: true },
       applications: { type: Boolean, default: true },
       announcements: { type: Boolean, default: true },
+      quizClosing: { type: Boolean, default: true },
+      schedule: { type: Boolean, default: true },
+      newApplications: { type: Boolean, default: true },
     },
     status: { type: String, enum: ["active", "suspended"], default: "active" },
     // Kept so a change can be reviewed, and reverted once email sending exists

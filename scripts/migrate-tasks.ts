@@ -16,10 +16,6 @@ import { Cohort } from "../src/models/Cohort";
 import { Submission } from "../src/models/Submission";
 import { Task } from "../src/models/Task";
 
-import { promises } from "node:dns";
-
-promises.setServers(["1.1.1.1", "8.8.8.8"]);
-
 async function main() {
   await connectDb(env.MONGODB_URI);
   // Raw collection: the typed model would hide documents that have no `task` yet
@@ -36,13 +32,8 @@ async function main() {
       published: true,
       dueAt: cohort?.submissionsCloseAt ?? undefined,
     });
-    const res = await raw.updateMany(
-      { cohort: id, task: { $exists: false } },
-      { $set: { task: task._id } },
-    );
-    console.log(
-      `Cohort ${cohort?.name ?? id}: created "Final project", moved ${res.modifiedCount} submissions`,
-    );
+    const res = await raw.updateMany({ cohort: id, task: { $exists: false } }, { $set: { task: task._id } });
+    console.log(`Cohort ${cohort?.name ?? id}: created "Final project", moved ${res.modifiedCount} submissions`);
   }
   if (!cohortIds.length) console.log("No old submissions to move.");
   await Submission.syncIndexes();

@@ -1,4 +1,5 @@
 import request from "supertest";
+import { jobStatus } from "../../src/jobs/reminders";
 import { describe, expect, it } from "vitest";
 import { env } from "../../src/config/env";
 import { AuthSession } from "../../src/models/AuthSession";
@@ -162,5 +163,25 @@ describe("blog", () => {
 
   it("draft cohorts and unknown cohorts have no public blog", async () => {
     expect((await request(app).get("/api/public/cohorts/nope/posts")).status).toBe(404);
+  });
+});
+
+describe("health check", () => {
+  it("reports the database and the reminder loop, and fails when either is down", async () => {
+    const ok = await request(app).get("/api/health");
+    expect(ok.status).toBe(200);
+    expect(ok.body).toMatchObject({ ok: true, db: true });
+
+    // Pretend the reminder loop started and then stopped ticking
+    jobStatus.started = true;
+    jobStatus.lastRunAt = new Date(Date.now() - 10 * 60_000);
+    const stale = await request(app).get("/api/health");
+    expect(stale.status).toBe(503);
+    expect(stale.body.ok).toBe(false);
+
+    jobStatus.lastRunAt = new Date();
+    expect((await request(app).get("/api/health")).status).toBe(200);
+    jobStatus.started = false;
+    jobStatus.lastRunAt = null;
   });
 });

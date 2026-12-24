@@ -1,3 +1,4 @@
+import { adminIds, notify } from "../../utils/notify";
 import { Router } from "express";
 import { rateLimit } from "express-rate-limit";
 import { env } from "../../config/env";
@@ -59,7 +60,7 @@ publicRouter.post("/cohorts/:slug/apply", authenticate, applyLimiter, async (req
     throw conflict("You have already applied to this cohort. We will review it soon.", "ALREADY_APPLIED");
   }
 
-  await Application.create({
+  const application = await Application.create({
     ...body,
     name: user.name,
     email: user.email,
@@ -67,6 +68,13 @@ publicRouter.post("/cohorts/:slug/apply", authenticate, applyLimiter, async (req
     cohort: cohort._id,
     user: user._id,
     ip: getClientInfo(req).ip,
+  });
+  await notify(await adminIds(), {
+    category: "newApplications",
+    title: `New application: ${user.name}`,
+    body: `For ${cohort.name}. Open the cohort to review it.`,
+    url: `/admin/cohorts/${cohort.id}`,
+    dedupeKey: `application:${application.id}`,
   });
   res.status(201).json({ ok: true, cohort: { name: cohort.name, slug: cohort.slug } });
 });

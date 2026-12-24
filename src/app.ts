@@ -7,10 +7,9 @@ import { errorHandler, notFoundHandler } from "./middleware/errors";
 import { adminRouter } from "./modules/admin/admin.routes";
 import { agendaRouter } from "./modules/agenda/agenda.routes";
 import { publicBlogRouter } from "./modules/blog/blog.routes";
-import {
-  jobsRouter,
-  notificationsRouter,
-} from "./modules/notifications/notifications.routes";
+import mongoose from "mongoose";
+import { jobStatus, jobsHealthy } from "./jobs/reminders";
+import { jobsRouter, notificationsRouter } from "./modules/notifications/notifications.routes";
 import { projectsPublicRouter } from "./modules/projects/projects.public.routes";
 import { projectsStudentRouter } from "./modules/projects/projects.student.routes";
 import { quizzesRouter } from "./modules/quizzes/quizzes.student.routes";
@@ -30,7 +29,16 @@ export function createApp() {
   app.use(express.json({ limit: "100kb" }));
   app.use(cookieParser());
 
-  app.get("/api/health", (_req, res) => res.json({ ok: true }));
+  // Point an uptime monitor here. It answers 503 when the database is down or the reminder loop has stopped ticking.
+  app.get("/api/health", (_req, res) => {
+    const db = mongoose.connection.readyState === 1;
+    const jobs = jobsHealthy();
+    res.status(db && jobs ? 200 : 503).json({
+      ok: db && jobs,
+      db,
+      reminders: { running: jobStatus.started, lastRunAt: jobStatus.lastRunAt, lastError: jobStatus.lastError },
+    });
+  });
   app.use("/api/auth", authRouter);
   app.use("/api/cohorts", cohortsRouter);
   app.use("/api/cohorts", projectsStudentRouter);

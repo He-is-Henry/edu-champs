@@ -89,6 +89,12 @@ export async function notify(userIds: string[], input: NotifyInput): Promise<num
   }
 }
 
+/** Every active admin. */
+export async function adminIds(): Promise<string[]> {
+  const rows = await User.find({ role: "admin", status: "active" }, "_id");
+  return rows.map((r) => String(r._id));
+}
+
 /** Everyone currently in a cohort. */
 export async function cohortMemberIds(cohortId: unknown): Promise<string[]> {
   const rows = await Enrollment.find({ cohort: cohortId as string, status: { $nin: INACTIVE_ENROLLMENT } }, "user");
