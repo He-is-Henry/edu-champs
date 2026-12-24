@@ -8,6 +8,7 @@ import { adminRouter } from "./modules/admin/admin.routes";
 import { agendaRouter } from "./modules/agenda/agenda.routes";
 import { publicBlogRouter } from "./modules/blog/blog.routes";
 import mongoose from "mongoose";
+import { getClientInfo } from "./utils/clientInfo";
 import { jobStatus, jobsHealthy } from "./jobs/reminders";
 import { jobsRouter, notificationsRouter } from "./modules/notifications/notifications.routes";
 import { projectsPublicRouter } from "./modules/projects/projects.public.routes";
@@ -28,6 +29,23 @@ export function createApp() {
   app.use(cors({ origin: env.CLIENT_ORIGIN, credentials: true }));
   app.use(express.json({ limit: "100kb" }));
   app.use(cookieParser());
+
+  // Setup helper: shows how the caller's address is being worked out. Only reflects back what the caller sent.
+  app.get("/api/ip-check", (req, res) => {
+    const info = getClientInfo(req);
+    res.json({
+      usedIp: info.ip,
+      location: info.location.label,
+      trustProxy: env.TRUST_PROXY,
+      clientIpHeader: env.CLIENT_IP_HEADER ?? null,
+      expressIp: req.ip,
+      expressIps: req.ips, // with TRUST_PROXY=n, the forwarded chain Express can see
+      socketAddress: req.socket.remoteAddress,
+      headers: Object.fromEntries(
+        ["x-forwarded-for", "cf-connecting-ip", "true-client-ip", "x-real-ip"].map((h) => [h, req.get(h) ?? null]),
+      ),
+    });
+  });
 
   // Point an uptime monitor here. It answers 503 when the database is down or the reminder loop has stopped ticking.
   app.get("/api/health", (_req, res) => {

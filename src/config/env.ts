@@ -14,6 +14,8 @@ const schema = z.object({
   LOGIN_EVENT_RETENTION_DAYS: z.coerce.number().int().min(7).default(180),
   CLIENT_ORIGIN: z.string().default("http://localhost:3000"),
   TRUST_PROXY: z.coerce.number().default(0),
+  // Optional: a header that carries the real visitor address (e.g. cf-connecting-ip), used instead of counting proxies
+  CLIENT_IP_HEADER: z.string().trim().toLowerCase().optional(),
   COOKIE_SAMESITE: z.enum(["lax", "strict", "none"]).default("lax"),
   // Web push. Generate a pair with `npm run vapid`. Without them, notifications still appear in the app, just not as pushes.
   VAPID_PUBLIC_KEY: z.string().optional(),
@@ -32,5 +34,5 @@ if (env.NODE_ENV === "production" && env.JWT_ACCESS_SECRET.startsWith("dev-only"
 }
 
 if (env.NODE_ENV === "production" && env.TRUST_PROXY === 0) {
-  console.warn("TRUST_PROXY is 0 in production: every login will show the proxy's address (\"Local network\") instead of the real location. Set it to 1 on Render, or 2 if the browser reaches the API through a Vercel rewrite.");
+  console.warn("TRUST_PROXY is 0 in production: every login will show the proxy's address (\"Local network\") instead of the real location. Open /api/ip-check from your phone to see what your host sends, then set TRUST_PROXY (or CLIENT_IP_HEADER).");
 }

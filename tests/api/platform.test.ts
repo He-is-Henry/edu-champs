@@ -217,3 +217,25 @@ describe("security log", () => {
     expect((await request(app).get("/api/admin/login-events").set(u.auth)).status).toBe(403);
   });
 });
+
+describe("security log details", () => {
+  it("names the admin behind an action, on the overview and the full log", async () => {
+    const admin = await adminLogin();
+    const u = await makeUser({ name: "Ada" });
+    await LoginEvent.create({ type: "account_suspended", user: u.id, actor: admin.admin.id, reason: "Mistake", ip: "8.8.8.8" });
+
+    const log = await request(app).get("/api/admin/login-events?type=account_suspended").set(admin.auth).expect(200);
+    expect(log.body.items[0].actor).toMatchObject({ name: admin.admin.name });
+    const stats = await request(app).get("/api/admin/stats").set(admin.auth).expect(200);
+    expect(stats.body.recentEvents.find((e: { type: string }) => e.type === "account_suspended").actor).toMatchObject({ name: admin.admin.name });
+  });
+});
+
+describe("ip-check", () => {
+  it("shows how the caller's address is read, without needing a login", async () => {
+    const res = await request(app).get("/api/ip-check").set("X-Forwarded-For", "8.8.8.8").expect(200);
+    expect(res.body).toMatchObject({ trustProxy: env.TRUST_PROXY, clientIpHeader: null });
+    expect(res.body.headers["x-forwarded-for"]).toBe("8.8.8.8");
+    expect(typeof res.body.usedIp).toBe("string");
+  });
+});

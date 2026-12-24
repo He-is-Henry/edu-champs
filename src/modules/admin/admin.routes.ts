@@ -48,7 +48,7 @@ adminRouter.get("/stats", async (_req, res) => {
       { $sort: { count: -1 } },
       { $project: { _id: 0, country: "$_id", count: 1 } },
     ]),
-    LoginEvent.find().sort({ createdAt: -1 }).limit(10).populate("user", "name email"),
+    LoginEvent.find().sort({ createdAt: -1 }).limit(10).populate("user", "name email").populate("actor", "name"),
   ]);
   res.json({ users, students, cohorts, pendingApplications, activeSessions, byCountry, recentEvents: recent });
 });
@@ -71,7 +71,7 @@ adminRouter.get("/login-events", async (req, res) => {
     filter.$or = [{ createdAt: { $lt: at } }, { createdAt: at, _id: { $lt: oid(id, "Cursor") } }];
   }
   if (q.type) filter.type = q.type;
-  const items = await LoginEvent.find(filter).sort({ createdAt: -1, _id: -1 }).limit(q.limit + 1).populate("user", "name email");
+  const items = await LoginEvent.find(filter).sort({ createdAt: -1, _id: -1 }).limit(q.limit + 1).populate("user", "name email").populate("actor", "name");
   const more = items.length > q.limit;
   const page = more ? items.slice(0, q.limit) : items;
   const last = page[page.length - 1];

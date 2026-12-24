@@ -185,6 +185,6 @@ authRouter.post("/sessions/revoke-others", async (req, res) => {
 });
 
 authRouter.get("/login-history", async (req, res) => {
-  const items = await LoginEvent.find({ user: req.auth!.userId }).sort({ createdAt: -1 }).limit(50);
+  const items = await LoginEvent.find({ user: req.auth!.userId }).sort({ createdAt: -1 }).limit(50).populate("actor", "name");
   res.json({ items });
 });

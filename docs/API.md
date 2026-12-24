@@ -200,7 +200,7 @@ Automatic: session reminders 15 min before start; task reminders and quiz-closin
 ## Limits and retention
 - Devices: `MAX_SESSIONS_PER_USER` (default 5). A new login beyond that signs out the least recently used device (`session_revoked`, reason `session_limit`).
 - Login history: deleted automatically after `LOGIN_EVENT_RETENTION_DAYS` (default 180) by a TTL index. Expired or revoked device sessions are cleaned 30 days later. Changing the retention later needs a `collMod` on the index.
-- IP and location: set `TRUST_PROXY` (1 on Render with the browser calling the API directly; 2 through a Vercel rewrite). With 0 every login shows a private address; a warning is logged in production.
+- IP and location: the right `TRUST_PROXY` number depends on how many proxies your host puts in front of the API (Render has several, so 1 can still show an internal `10.x` address). Open `GET /api/ip-check` from your phone on the deployed API: it shows `usedIp`, Express's view of the chain (`expressIps`) and the forwarding headers. Pick the `TRUST_PROXY` count that makes `usedIp` your real address, or set `CLIENT_IP_HEADER` to the header that carries it (e.g. `cf-connecting-ip`). With 0 every login shows a private address; a warning is logged in production. Old log entries keep the address they were recorded with.
 
 ## New env vars and scripts
 `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` (`npm run vapid` prints keys), `CRON_SECRET`, `MAX_SESSIONS_PER_USER`, `LOGIN_EVENT_RETENTION_DAYS`.

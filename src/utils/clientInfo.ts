@@ -1,4 +1,6 @@
 import type { Request } from "express";
+import { isIP } from "node:net";
+import { env } from "../config/env";
 import geoip from "geoip-lite";
 import { UAParser } from "ua-parser-js";
 
@@ -61,6 +63,23 @@ export function describeClient(rawIp: string | undefined, userAgent = ""): Clien
   return { ip, userAgent: userAgent.slice(0, 500), device, location };
 }
 
+/**
+ * The visitor's address. Normally Express works it out from TRUST_PROXY. Some hosts put the real address in a
+ * dedicated header instead (set CLIENT_IP_HEADER to its name, e.g. cf-connecting-ip). A header value is only
+ * used when it is a valid address; otherwise we fall back to what Express worked out.
+ */
+export function pickClientIp(getHeader: (name: string) => string | undefined, expressIp: string | undefined, headerName?: string) {
+  if (headerName) {
+    const first = getHeader(headerName)?.split(",")[0]?.trim();
+    if (first && isIP(first)) return first;
+  }
+  return expressIp;
+}
+
+export function clientIp(req: Request) {
+  return pickClientIp((n) => req.get(n), req.ip ?? req.socket.remoteAddress, env.CLIENT_IP_HEADER);
+}
+
 export function getClientInfo(req: Request): ClientInfo {
-  return describeClient(req.ip ?? req.socket.remoteAddress, req.get("user-agent") ?? "");
+  return describeClient(clientIp(req), req.get("user-agent") ?? "");
 }
